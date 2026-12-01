@@ -61,13 +61,15 @@ public sealed class DaemonHarness : IDisposable
 
     public string Output { get { lock (output) return output.ToString(); } }
 
-    /// <summary>The built binary: src/AutoSpeech/bin/Debug/net10.0/osx-arm64/auto-speech under the repository.</summary>
+    /// <summary>The built binary: src/AutoSpeech/bin/&lt;the tests' own configuration&gt;/net10.0/osx-arm64/auto-speech
+    /// under the repository (Debug locally, Release on CI).</summary>
     static string BinaryPath()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "AutoSpeech.slnx"))) dir = dir.Parent;
         if (dir is null) throw new FileNotFoundException("AutoSpeech.slnx not found above " + AppContext.BaseDirectory);
-        var bin = Path.Combine(dir.FullName, "src", "AutoSpeech", "bin", "Debug", "net10.0", "osx-arm64", "auto-speech");
+        var config = AppContext.BaseDirectory.Contains($"{Path.DirectorySeparatorChar}Release{Path.DirectorySeparatorChar}") ? "Release" : "Debug";
+        var bin = Path.Combine(dir.FullName, "src", "AutoSpeech", "bin", config, "net10.0", "osx-arm64", "auto-speech");
         if (!File.Exists(bin)) throw new FileNotFoundException("build the daemon first", bin);
         return bin;
     }
