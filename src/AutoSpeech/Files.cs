@@ -77,7 +77,9 @@ public static class Files
         if (node is not JsonObject o || !o.TryGetPropertyValue(key, out var v) || v is null) return null;
         return v.GetValueKind() switch
         {
-            JsonValueKind.Number => v.GetValue<double>(),
+            // In-memory numbers keep their CLR type (int, long), so read them through their JSON text.
+            JsonValueKind.Number => v.AsValue().TryGetValue<double>(out var x) ? x
+                : double.Parse(v.ToJsonString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture),
             JsonValueKind.String when double.TryParse(v.GetValue<string>(), System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture, out var d) => d,
             _ => null,
