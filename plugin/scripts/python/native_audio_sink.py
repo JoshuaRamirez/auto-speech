@@ -233,8 +233,8 @@ class NativeAudioSink:
             sound_yield: The gate consulted before every playback. None means
                 the default gate (DEFAULT_SOUND_YIELD_FACTORY); False means
                 no gate at all (never hold).
-            padding: The quiet mpv plays before and after each clip so the
-                device does not swallow its start or end (edge_padding.py).
+            padding: Any quiet or wake tone mpv plays before and after each
+                clip (edge_padding.py); none unless set by its env settings.
                 None reads AUTO_SPEECH_LEAD_IN_MS and AUTO_SPEECH_TAIL_MS;
                 unset means the defaults.
         """
