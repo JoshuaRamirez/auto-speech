@@ -85,7 +85,7 @@ public static class History
         {
             var start = t;
             t += weights[i] / total * duration;
-            arr.Add(new JsonObject { ["w"] = words[i], ["start"] = Math.Round(start, 3), ["end"] = Math.Round(t, 3) });
+            arr.Add((JsonNode)new JsonObject { ["w"] = words[i], ["start"] = Math.Round(start, 3), ["end"] = Math.Round(t, 3) });
             t += pauses[i] / total * duration;
         }
         return new JsonObject

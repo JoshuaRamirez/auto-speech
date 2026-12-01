@@ -340,7 +340,7 @@ public static partial class Daemon
                 MissedId = mid,
                 Sender = Files.Str(m, "sender"),
             });
-            ids.Add(lineId);
+            ids.Add((JsonNode)lineId);
         }
         return Ok("missed_play", new JsonObject { ["queued"] = ids.Count, ["line_ids"] = ids });
     }
@@ -513,7 +513,7 @@ public static partial class Daemon
     {
         var arr = new JsonArray();
         foreach (var l in Queue.OrderBy(l => l.Priority).ThenBy(l => l.Seq))
-            arr.Add(new JsonObject
+            arr.Add((JsonNode)new JsonObject
             {
                 ["line_id"] = l.LineId,
                 ["text"] = l.Text,
