@@ -114,29 +114,30 @@ Its readers are `calibrator.py`, `mcp_server.py`, `narrator_service.py`, `web_se
 `autoplay_worker.py` and `compute_hash.sh`. The C# code does not read it.
 Keep it only if the C# side ports the characters-per-second estimate.
 
-### 2.8 Python-only shell shims: 9 files, owned by the cutover-config lane
+### 2.8 Python-only shell shims: 7 files
 
-These only start a Python module or guard a Python process.
-The cutover-config lane owns `plugin/scripts/shell/*`. It either rewrites each one onto the C# binary or removes it.
-If it leaves one unchanged, remove it here:
+Settled with the cutover-config work (commit on this branch). These only start a Python module and have no C# job left, so they go:
 
 ```sh
-git rm -q -- plugin/scripts/shell/run_mcp.sh plugin/scripts/shell/run_control.sh \
+git rm -q -- plugin/scripts/shell/run_control.sh \
   plugin/scripts/shell/run_extract.sh plugin/scripts/shell/run_server.sh \
   plugin/scripts/shell/start_webapp.sh plugin/scripts/shell/compute_hash.sh \
-  plugin/scripts/shell/autoplay_worker.sh plugin/scripts/shell/narrator_service_start.sh \
-  plugin/scripts/shell/daemon_pid.sh           # 9
+  plugin/scripts/shell/autoplay_worker.sh plugin/scripts/shell/autoplay_status.sh   # 7
 ```
 
-- `run_mcp.sh`, `run_control.sh`, `run_extract.sh`, `run_server.sh`: each just execs a `.py` in the venv.
+- `run_control.sh`, `run_extract.sh`, `run_server.sh`: each just execs a `.py` in the venv.
 - `start_webapp.sh`: double-forks `web_server.py` with `python3`.
 - `compute_hash.sh`: sources the venv and hashes in Python.
 - `autoplay_worker.sh`: execs `autoplay_worker.py`.
-- `narrator_service_start.sh`: starts `narrator_service.py` with a `python3` double fork.
-- `daemon_pid.sh`: decides "our daemon" by matching `/narrator_service.py` in `ps`, so it would never recognise the C# daemon.
+- `autoplay_status.sh`: reads the Python worker's state; `auto-speech autoplay status` replaces it.
 
-`autoplay_hook.sh`, `narrator_hook.sh`, `autoplay_status.sh`, `narrator_service_status.sh`,
-`narrator_service_stop.sh` and `log_rotate.sh` are bash and jq. They stay if the lane points them at the C# binary.
+Rewritten onto the C# binary and kept: `run_mcp.sh` (one-line exec; `~/.gemini/config/mcp_config.json` and `setup/install-mcp.sh` still call it),
+`narrator_service_start.sh` (launchctl kickstart; direct start only on a private runtime), `narrator_service_stop.sh` (launchctl bootout),
+`daemon_pid.sh` (matches `auto-speech daemon`), `autoplay_hook.sh` and `narrator_hook.sh` (straight to `hook stop` / `hook narrator`).
+
+`setup/bootstrap.sh` and the two bootstrap-hook installers stay on the removal list in 2.5: no Claude settings file wires the SessionStart hook today.
+
+`narrator_service_status.sh` and `log_rotate.sh` are plain bash and stay.
 
 ### 2.9 Totals
 
@@ -149,8 +150,8 @@ git rm -q -- plugin/scripts/shell/run_mcp.sh plugin/scripts/shell/run_control.sh
 | 2.5 Setup scripts | 5 |
 | 2.6 Flask page | 1 |
 | 2.7 Calibration data | 1 |
-| **Firm total (2.1 to 2.7)** | **202** |
-| 2.8 Shell shims, if the lane leaves them | up to 9 |
+| 2.8 Shell shims | 7 |
+| **Total** | **209** |
 
 The 182 `.py` files are all in 2.1 and 2.2. No `.py` file lives anywhere else.
 

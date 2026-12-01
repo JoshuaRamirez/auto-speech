@@ -98,11 +98,10 @@ auto-speech stop           # Immediate stop & queue purge
 ```bash
 auto-speech doctor         # Formatted diagnostic report
 auto-speech doctor --json  # Machine-readable JSON output
-auto-speech update         # Reconcile venv dependencies with uv.lock
 ```
 
 ### MCP Tools
-- `doctor(json_output=True)`: Returns structured health inspection of mpv, venv, disk headroom, daemon status, and queue depth.
+- `doctor(json_output=True)`: Returns structured health inspection of the daemon, disk headroom, daemon status, and queue depth.
 
 ---
 

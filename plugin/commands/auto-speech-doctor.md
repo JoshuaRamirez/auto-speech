@@ -1,5 +1,5 @@
 ---
-description: Health check for auto-speech — binaries (mpv, uv, jq), disk headroom, log sizes, narrator daemon, queue depth, autoplay scope. Add `json` for machine-readable output. Exits non-zero when unhealthy.
+description: Health check for auto-speech — the daemon (launchd job, socket), disk headroom, log sizes, queue depth, autoplay scope. Add `json` for machine-readable output. Exits non-zero when unhealthy.
 argument-hint: "[json]"
 allowed-tools: Bash
 ---
@@ -18,4 +18,4 @@ PROJECT_ROOT="$(cat "$HOME/.config/auto-speech/root" 2>/dev/null || true)"
 
 The command exits non-zero when any check is `FAIL` (unhealthy). After
 showing the output, if there is a `FAIL`, state the single most actionable
-remedy in one line (e.g. `brew install mpv`, or `run setup/install.sh`).
+remedy in one line (e.g. `run setup/install_csharp.sh --go`).

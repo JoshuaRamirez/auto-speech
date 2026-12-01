@@ -14,48 +14,49 @@ concurrency:
 
 jobs:
   check:
-    # macOS runner matches the project's target (MLX, Homebrew mpv, BSD stat).
-    # We do NOT install the runtime deps here: the darwin-scoped uv.lock and
-    # multi-GB MLX/model wheels make that slow and unnecessary. Instead we run
-    # the dependency-free hermetic test subset on a bare Python 3.12, plus the
-    # static checks (ruff, shellcheck, lockfile drift).
+    # auto-speech is one C# NativeAOT binary for osx-arm64 (daemon, MCP server, CLI).
+    # macos-latest is Apple Silicon, so the published binary runs on the runner.
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@v6
-
-      - name: Ruff (lint)
-        # Warn only until product hardening: hard checks come last (his
-        # 2026-10-15 12:51). 451 findings predate this; a red lint stopped
-        # every later step, so the tests never ran in CI. Set the repository
-        # variable LINT_STRICT=true to make it blocking again.
-        continue-on-error: ${{ vars.LINT_STRICT != 'true' }}
-        run: uvx ruff check plugin/scripts/python tests
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
 
       - name: ShellCheck (warnings+)
         run: |
           brew install shellcheck
-          shellcheck -S warning plugin/scripts/shell/*.sh setup/*.sh tests/*.sh
+          shellcheck -x -S warning bin/auto-speech plugin/scripts/shell/*.sh setup/*.sh
 
-      - name: Lockfile in sync with pyproject
-        run: uv lock --check
+      - name: Shell syntax
+        run: for f in bin/auto-speech plugin/scripts/shell/*.sh setup/*.sh; do bash -n "$f"; done
 
-      - name: Hermetic tests (bare Python 3.12, no project deps)
+      - name: LaunchAgent template lints
+        run: plutil -lint setup/launchd/dev.auto-speech.narrator.plist
+
+      - name: Build and test
+        run: dotnet test AutoSpeech.slnx -c Release
+
+      - name: Publish (NativeAOT)
         run: |
-          uv venv --python 3.12 "$RUNNER_TEMP/ci-bare"
-          # bin/auto-speech runs the project's .venv/bin/python, as on the Mac.
-          ln -s "$RUNNER_TEMP/ci-bare" .venv
-          AUTO_SPEECH_TEST_PYTHON="$RUNNER_TEMP/ci-bare/bin/python" \
-            bash tests/run_all.sh --hermetic
+          dotnet publish src/AutoSpeech/AutoSpeech.csproj -c Release -p:PublishAot=true -o "$RUNNER_TEMP/publish"
+          test ! -e "$RUNNER_TEMP/publish/auto-speech.dll"   # NativeAOT, not a framework-dependent apphost
+          file "$RUNNER_TEMP/publish/auto-speech"
 
-      - name: Web tests (Flask + numpy, MLX stubbed)
-        # The web server's non-stub import closure is exactly flask + numpy:
-        # mlx_audio loads lazily inside TTSEngine._ensure_loaded (stubbed by
-        # the tests) and huggingface_hub degrades to an empty voice list.
+      - name: MCP round trip lists 10 tools
+        env:
+          AUTO_SPEECH_BIN: ${{ runner.temp }}/publish/auto-speech
+          AUTO_SPEECH_TMP_ROOT: ${{ runner.temp }}/as-runtime
+          AUTO_SPEECH_HOME: ${{ runner.temp }}/as-home
         run: |
-          uv venv --python 3.12 "$RUNNER_TEMP/ci-web"
-          uv pip install --python "$RUNNER_TEMP/ci-web/bin/python" "flask>=3.0" numpy
-          AUTO_SPEECH_TEST_PYTHON="$RUNNER_TEMP/ci-web/bin/python" \
-            bash tests/run_all.sh --web
+          mkdir -p "$AUTO_SPEECH_TMP_ROOT" "$AUTO_SPEECH_HOME"
+          {
+            echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}'
+            echo '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+            echo '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+          } | bin/auto-speech mcp > "$RUNNER_TEMP/mcp.jsonl"
+          count="$(jq -s '[.[] | select(.id == 2) | .result.tools | length] | first // 0' "$RUNNER_TEMP/mcp.jsonl")"
+          echo "tools: $count"
+          test "$count" = 10
