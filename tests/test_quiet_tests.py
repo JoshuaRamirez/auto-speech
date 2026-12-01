@@ -100,11 +100,13 @@ class TestSinkAudioOutput(unittest.TestCase):
         self.assertIsNone(NativeAudioSink(sound_yield=False, audio_output="").audio_output)
 
     def test_sink_argv_is_the_documented_shape(self) -> None:
-        sink = NativeAudioSink(sound_yield=False, audio_output="null")
+        with mock.patch.dict(os.environ, {"AUTO_SPEECH_WAKE_MS": "", "AUTO_SPEECH_LEAD_IN_MS": "", "AUTO_SPEECH_TAIL_MS": ""}):
+            sink = NativeAudioSink(sound_yield=False, audio_output="null")
         argv = sink.mpv_argv("/x/mpv", self.wav)
         self.assertEqual(argv[0], "/x/mpv")
-        # the output, then a first play's wake tone and the quiet after the clip (edge_padding.py), then the file
-        self.assertEqual(argv[-3:], ["--ao=null", "--af=lavfi=[adelay=delays=1200:all=1[d];sine=f=25:d=1.2,volume=-12dB,afade=t=in:d=0.05,afade=t=out:st=1.15:d=0.05[w];[d][w]amix=inputs=2:duration=first:normalize=0,apad=pad_dur=0.5]", str(self.wav)])
+        # the output, then the file: no padding filter by default (edge_padding.py, off since 2026-12-01)
+        self.assertEqual(argv[-2:], ["--ao=null", str(self.wav)])
+        self.assertFalse([a for a in argv if a.startswith("--af")], argv)
         self.assertIn("--input-media-keys=no", argv)
 
 

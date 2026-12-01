@@ -9,6 +9,15 @@ The Chrome extension under `chrome-extension/` is versioned independently
 
 ## [Unreleased]
 
+### Removed
+- **Edge padding is off by default.** His words, 2026-12-01 09:58: "remove
+  whatever compensation hacks u put in b/c of the headphones lag". The
+  defaults for `AUTO_SPEECH_WAKE_MS` (1200), `AUTO_SPEECH_LEAD_IN_MS` (300)
+  and `AUTO_SPEECH_TAIL_MS` (500) are now 0. With no setting, mpv gets no
+  audio filter and plays the clip as it is: no 25 Hz wake tone before a
+  first line, no silent lead-in, no silent tail. Setting one of the three
+  still turns that part on, as before.
+
 ### Added
 - **The speech control's 10-30 round, caller side of UI Utility contract
   1.6 (ADR-028).** His 09:39 to 09:55 asks. A replayed line selects its own

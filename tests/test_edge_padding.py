@@ -1,6 +1,9 @@
-"""A clip is played with quiet before and after it, so the device does not
-swallow its start or its end (his 2026-11-20 11:56 "autospeech stuff gets
-cutoff at the end and maybe the start").
+"""Edge padding: quiet (or a wake tone) mpv can play before and after a clip.
+Added 2026-11-20 for his headphones (11:56 "autospeech stuff gets cutoff at
+the end and maybe the start"); off by default since 2026-12-01 ("remove
+whatever compensation hacks u put in b/c of the headphones lag"). The default
+plays the clip and nothing else; the env settings still turn each part on, so
+the padding's own behaviour is tested with it turned on (OPT_IN).
 
 No sound: the argv tests mock nothing and start nothing; the behaviour tests
 run the real mpv into a file (--ao=pcm) and read what would have reached the
@@ -45,6 +48,9 @@ from native_audio_sink import MPV_FALLBACK_PATHS, NativeAudioSink  # noqa: E402
 
 RATE = 24000
 NO_ENV = {LEAD_IN_ENV: "", TAIL_ENV: "", WAKE_ENV: ""}
+# The lengths that were the defaults from 2026-11-20 to 2026-12-01, now only ever set by hand.
+OPT_IN_ENV = {LEAD_IN_ENV: "300", TAIL_ENV: "500", WAKE_ENV: "1200"}
+OPT_IN = EdgePadding(lead_ms=300, tail_ms=500, wake_ms=1200)
 
 
 def _mpv() -> str | None:
@@ -98,11 +104,32 @@ def _filter_of(argv: list[str]) -> list[str]:
     return [a for a in argv if a.startswith("--af")]
 
 
+class DefaultIsNoPaddingTest(unittest.TestCase):
+    def test_every_default_length_is_zero(self) -> None:
+        self.assertEqual((DEFAULT_WAKE_MS, DEFAULT_LEAD_IN_MS, DEFAULT_TAIL_MS), (0, 0, 0))
+        with mock.patch.dict(os.environ, NO_ENV):
+            self.assertEqual(EdgePadding.from_env(), EdgePadding.none())
+        self.assertEqual(EdgePadding(), EdgePadding.none())
+
+    def test_default_sink_adds_no_filter_cold_or_warm(self) -> None:
+        with mock.patch.dict(os.environ, NO_ENV):
+            cold = NativeAudioSink(sound_yield=False).mpv_argv("/x/mpv", "a.wav")
+            warm = _warm(NativeAudioSink(sound_yield=False)).mpv_argv("/x/mpv", "a.wav")
+        self.assertFalse(_filter_of(cold), cold)
+        self.assertFalse(_filter_of(warm), warm)
+        self.assertEqual(cold[-1], "a.wav")
+
+    def test_default_position_is_mpvs_own(self) -> None:
+        pad = EdgePadding()
+        self.assertEqual(pad.clip_position(0.1, 2.0, cold=True), 0.1)
+        self.assertEqual(pad.clip_position(1.3, 2.0), 1.3)
+
+
 class TailArgvTest(unittest.TestCase):
-    def test_default_sink_asks_mpv_for_the_tail(self) -> None:
-        with mock.patch.dict(os.environ, {LEAD_IN_ENV: "0", TAIL_ENV: ""}):
+    def test_env_tail_asks_mpv_for_the_tail(self) -> None:
+        with mock.patch.dict(os.environ, {**NO_ENV, TAIL_ENV: "500"}):
             argv = _warm(NativeAudioSink(sound_yield=False)).mpv_argv("/x/mpv", "a.wav")
-        self.assertIn(f"--af=lavfi=[apad=pad_dur={DEFAULT_TAIL_MS / 1000:g}]", argv)
+        self.assertIn("--af=lavfi=[apad=pad_dur=0.5]", argv)
         self.assertEqual(argv[-1], "a.wav")  # the file stays last
 
     def test_env_sets_the_tail_and_zero_turns_it_off(self) -> None:
@@ -131,13 +158,10 @@ class TailArgvTest(unittest.TestCase):
 
 
 class LeadInArgvTest(unittest.TestCase):
-    def test_default_sink_asks_mpv_for_the_lead_in_before_the_tail(self) -> None:
-        with mock.patch.dict(os.environ, NO_ENV):
+    def test_opted_in_sink_asks_mpv_for_the_lead_in_before_the_tail(self) -> None:
+        with mock.patch.dict(os.environ, OPT_IN_ENV):
             argv = _warm(NativeAudioSink(sound_yield=False)).mpv_argv("/x/mpv", "a.wav")
-        self.assertEqual(
-            _filter_of(argv),
-            [f"--af=lavfi=[adelay=delays={DEFAULT_LEAD_IN_MS}:all=1,apad=pad_dur={DEFAULT_TAIL_MS / 1000:g}]"],
-        )
+        self.assertEqual(_filter_of(argv), ["--af=lavfi=[adelay=delays=300:all=1,apad=pad_dur=0.5]"])
 
     def test_env_sets_the_lead_in_and_zero_turns_it_off(self) -> None:
         with mock.patch.dict(os.environ, {LEAD_IN_ENV: "150", TAIL_ENV: "0"}):
@@ -185,24 +209,19 @@ class PaddingReachesTheDeviceTest(unittest.TestCase):
         self.assertFalse(any(sent[:lead]), "the first 300 ms sent must be silence")
         self.assertEqual(sent[lead:], self.raw, "then the clip, whole and unchanged, and nothing after it")
 
-    def test_the_defaults_wrap_the_clip_on_both_sides(self) -> None:
+    def test_the_defaults_send_the_clip_and_nothing_else_cold_or_warm(self) -> None:
+        """2026-12-01: no lead-in, no wake tone, no tail unless set by hand."""
         with mock.patch.dict(os.environ, NO_ENV):
             padding = EdgePadding.from_env()
-        sent = _samples_sent(padding, self.clip, self.out)
-        lead = RATE * DEFAULT_LEAD_IN_MS // 1000 * 2
-        self.assertFalse(any(sent[:lead]))
-        self.assertEqual(sent[lead: lead + len(self.raw)], self.raw)
-        after = sent[lead + len(self.raw):]
-        self.assertEqual(_ms(after), DEFAULT_TAIL_MS)
-        self.assertFalse(any(after))
+        self.assertEqual(_samples_sent(padding, self.clip, self.out, cold=True), self.raw)
+        self.assertEqual(_samples_sent(padding, self.clip, self.out, cold=False), self.raw)
 
     def test_a_cold_start_sends_a_tone_not_silence_then_the_whole_clip(self) -> None:
         """His 15:24: "i didnt hear the word two in two things": 300 ms of digital
-        silence did not wake the adapter. After quiet, 1.2 s that is not silence."""
-        with mock.patch.dict(os.environ, NO_ENV):
-            padding = EdgePadding.from_env()
-        sent = _samples_sent(padding, self.clip, self.out, cold=True)
-        lead = RATE * DEFAULT_WAKE_MS // 1000 * 2
+        silence did not wake the adapter. With the wake tone turned on, 1.2 s after
+        quiet that is not silence."""
+        sent = _samples_sent(OPT_IN, self.clip, self.out, cold=True)
+        lead = RATE * 1200 // 1000 * 2
         head = struct.unpack(f"<{lead // 2}h", sent[:lead])
         peak = max(abs(v) for v in head)
         self.assertTrue(900 <= peak <= 1100, f"the tone peaks at {peak} of 32768, not about 1036 (-30 dBFS)")
@@ -213,7 +232,7 @@ class PaddingReachesTheDeviceTest(unittest.TestCase):
         self.assertTrue(55 <= crossings <= 65, f"{crossings} zero crossings in 1.2 s is not a 25 Hz tone")
         self.assertEqual(sent[lead: lead + len(self.raw)], self.raw, "then the clip, whole and unchanged")
         after = sent[lead + len(self.raw):]
-        self.assertEqual(_ms(after), DEFAULT_TAIL_MS)
+        self.assertEqual(_ms(after), 500)
         self.assertFalse(any(after), "what follows the clip is silence")
 
 
@@ -225,8 +244,8 @@ class ColdStartTest(unittest.TestCase):
         self.assertTrue(pad.is_cold(WARM_SECONDS + 0.1))
         self.assertFalse(pad.is_cold(0.4))             # the next queued line
 
-    def test_a_fresh_sink_asks_mpv_for_the_wake_tone(self) -> None:
-        with mock.patch.dict(os.environ, NO_ENV):
+    def test_a_fresh_opted_in_sink_asks_mpv_for_the_wake_tone(self) -> None:
+        with mock.patch.dict(os.environ, OPT_IN_ENV):
             argv = NativeAudioSink(sound_yield=False).mpv_argv("/x/mpv", "a.wav")
         self.assertEqual(_filter_of(argv), [
             "--af=lavfi=[adelay=delays=1200:all=1[d];"
@@ -247,7 +266,7 @@ class ColdStartTest(unittest.TestCase):
         with (
             mock.patch("shutil.which", return_value="/x/mpv"),
             mock.patch("subprocess.Popen", return_value=proc) as popen,
-            mock.patch.dict(os.environ, {**NO_ENV, "AUTO_SPEECH_QOS_BOOST": "0"}),
+            mock.patch.dict(os.environ, {**OPT_IN_ENV, "AUTO_SPEECH_QOS_BOOST": "0"}),
         ):
             sink = NativeAudioSink(sound_yield=False)
             sink.stall_seconds = 0
@@ -261,9 +280,9 @@ class ColdStartTest(unittest.TestCase):
         self.assertIn("sine=f=25", filters[2])
 
     def test_env_sets_the_wake_lead_in_and_zero_falls_back_to_the_short_one(self) -> None:
-        with mock.patch.dict(os.environ, {**NO_ENV, WAKE_ENV: "2000", TAIL_ENV: "0"}):
+        with mock.patch.dict(os.environ, {**OPT_IN_ENV, WAKE_ENV: "2000", TAIL_ENV: "0"}):
             self.assertIn("adelay=delays=2000:all=1[d];sine=f=25:d=2,", NativeAudioSink(sound_yield=False).mpv_argv("/x/mpv", "a.wav")[-2])
-        with mock.patch.dict(os.environ, {**NO_ENV, WAKE_ENV: "0"}):
+        with mock.patch.dict(os.environ, {**OPT_IN_ENV, WAKE_ENV: "0"}):
             self.assertEqual(_filter_of(NativeAudioSink(sound_yield=False).mpv_argv("/x/mpv", "a.wav")),
                              ["--af=lavfi=[adelay=delays=300:all=1,apad=pad_dur=0.5]"])
         for raw, want in (("soon", DEFAULT_WAKE_MS), (" 800.0 ", 800), ("-5", 0), ("999999", 3000)):
@@ -271,7 +290,7 @@ class ColdStartTest(unittest.TestCase):
                 self.assertEqual(EdgePadding.from_env().wake_ms, want, f"{WAKE_ENV}={raw!r}")
 
     def test_position_on_a_cold_start_is_still_the_clips_own(self) -> None:
-        pad = EdgePadding()
+        pad = OPT_IN
         self.assertEqual(pad.clip_position(0.9, 2.0, cold=True), 0.0)          # still in the tone
         self.assertAlmostEqual(pad.clip_position(2.2, 2.0, cold=True), 1.0)
         self.assertAlmostEqual(pad.clip_position(1.3, 2.0, cold=False), 1.0)   # warm: the short lead-in

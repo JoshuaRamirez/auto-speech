@@ -27,10 +27,15 @@ WARM_SECONDS finds the device awake and keeps the short silent lead-in.
 Everything is added by mpv as it plays (an audio filter on its command line).
 The clip on disk, the speech history and the word timings are untouched.
 
+Off by default since 2026-12-01. His words that day: "remove whatever
+compensation hacks u put in b/c of the headphones lag". All three defaults are
+0, so mpv gets no filter and plays the clip as it is: no silent lead-in, no
+wake tone, no tail.
+
 AUTO_SPEECH_WAKE_MS (cold lead-in), AUTO_SPEECH_LEAD_IN_MS (warm lead-in) and
-AUTO_SPEECH_TAIL_MS set the lengths in milliseconds; 0 turns one off (a cold
-start with no wake lead-in gets the warm one); unset or unreadable means the
-default.
+AUTO_SPEECH_TAIL_MS still turn a padding on, in milliseconds (0 turns one off;
+a cold start with no wake lead-in gets the warm one); unset or unreadable means
+the default, 0.
 """
 
 from __future__ import annotations
@@ -41,9 +46,9 @@ from dataclasses import dataclass
 WAKE_ENV = "AUTO_SPEECH_WAKE_MS"
 LEAD_IN_ENV = "AUTO_SPEECH_LEAD_IN_MS"
 TAIL_ENV = "AUTO_SPEECH_TAIL_MS"
-DEFAULT_WAKE_MS = 1200
-DEFAULT_LEAD_IN_MS = 300
-DEFAULT_TAIL_MS = 500
+DEFAULT_WAKE_MS = 0
+DEFAULT_LEAD_IN_MS = 0
+DEFAULT_TAIL_MS = 0
 MAX_PAD_MS = 3000
 
 # A play that starts within this long of the last one's end finds the device awake.

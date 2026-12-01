@@ -88,7 +88,8 @@ class TestNativeAudioSink(unittest.TestCase):
         with (
             mock.patch("shutil.which", return_value="/opt/homebrew/bin/mpv"),
             mock.patch("subprocess.Popen", return_value=mock_proc) as mock_popen,
-            mock.patch.dict(os.environ, {"AUTO_SPEECH_MPV_AO": "", "AUTO_SPEECH_QOS_BOOST": "0"}),  # mpv's default output: the argv without --ao; no taskpolicy wrap
+            mock.patch.dict(os.environ, {"AUTO_SPEECH_MPV_AO": "", "AUTO_SPEECH_QOS_BOOST": "0",  # mpv's default output: the argv without --ao; no taskpolicy wrap
+                                         "AUTO_SPEECH_WAKE_MS": "", "AUTO_SPEECH_LEAD_IN_MS": "", "AUTO_SPEECH_TAIL_MS": ""}),  # padding at its default
         ):
             try:
                 sink = NativeAudioSink()
@@ -107,8 +108,7 @@ class TestNativeAudioSink(unittest.TestCase):
                         "--keep-open=no",
                         "--idle=no",
                         "--input-media-keys=no",
-                        "--af=lavfi=[adelay=delays=1200:all=1[d];sine=f=25:d=1.2,volume=-12dB,afade=t=in:d=0.05,afade=t=out:st=1.15:d=0.05[w];[d][w]amix=inputs=2:duration=first:normalize=0,apad=pad_dur=0.5]",   # a first play: the wake tone, the clip, the quiet after (edge_padding.py)
-                        str(wav_path),
+                        str(wav_path),   # no padding filter: edge padding is off by default (edge_padding.py, 2026-12-01)
                     ],
                 )
                 kwargs = dict(mock_popen.call_args[1])
