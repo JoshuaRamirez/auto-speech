@@ -104,25 +104,33 @@ def _filter_of(argv: list[str]) -> list[str]:
     return [a for a in argv if a.startswith("--af")]
 
 
-class DefaultIsNoPaddingTest(unittest.TestCase):
-    def test_every_default_length_is_zero(self) -> None:
-        self.assertEqual((DEFAULT_WAKE_MS, DEFAULT_LEAD_IN_MS, DEFAULT_TAIL_MS), (0, 0, 0))
-        with mock.patch.dict(os.environ, NO_ENV):
-            self.assertEqual(EdgePadding.from_env(), EdgePadding.none())
-        self.assertEqual(EdgePadding(), EdgePadding.none())
+class DefaultIsSilentTailOnlyTest(unittest.TestCase):
+    """Since 2026-12-01 nothing is heard or waited for before a line (no
+    lead-in, no wake tone), and every line ends with 500 ms of digital
+    silence so its last syllable drains to the headphones before mpv closes
+    the output ("the audio is ending early", his words that day)."""
 
-    def test_default_sink_adds_no_filter_cold_or_warm(self) -> None:
+    def test_defaults_are_no_lead_in_no_tone_and_a_silent_tail(self) -> None:
+        self.assertEqual((DEFAULT_WAKE_MS, DEFAULT_LEAD_IN_MS, DEFAULT_TAIL_MS), (0, 0, 500))
+        with mock.patch.dict(os.environ, NO_ENV):
+            self.assertEqual(EdgePadding.from_env(), EdgePadding(lead_ms=0, tail_ms=500, wake_ms=0))
+        self.assertEqual(EdgePadding(), EdgePadding(lead_ms=0, tail_ms=500, wake_ms=0))
+
+    def test_default_sink_adds_only_the_tail_cold_or_warm(self) -> None:
         with mock.patch.dict(os.environ, NO_ENV):
             cold = NativeAudioSink(sound_yield=False).mpv_argv("/x/mpv", "a.wav")
             warm = _warm(NativeAudioSink(sound_yield=False)).mpv_argv("/x/mpv", "a.wav")
-        self.assertFalse(_filter_of(cold), cold)
-        self.assertFalse(_filter_of(warm), warm)
+        self.assertEqual(_filter_of(cold), ["--af=lavfi=[apad=pad_dur=0.5]"], cold)
+        self.assertEqual(_filter_of(warm), ["--af=lavfi=[apad=pad_dur=0.5]"], warm)
+        self.assertNotIn("sine", " ".join(cold))   # no tone, ever, by default
+        self.assertNotIn("adelay", " ".join(cold))  # no wait before the first word
         self.assertEqual(cold[-1], "a.wav")
 
-    def test_default_position_is_mpvs_own(self) -> None:
+    def test_default_position_is_mpvs_own_and_stops_at_the_clips_end(self) -> None:
         pad = EdgePadding()
         self.assertEqual(pad.clip_position(0.1, 2.0, cold=True), 0.1)
         self.assertEqual(pad.clip_position(1.3, 2.0), 1.3)
+        self.assertEqual(pad.clip_position(2.4, 2.0), 2.0)  # the tail is not part of the clip
 
 
 class TailArgvTest(unittest.TestCase):
@@ -209,12 +217,19 @@ class PaddingReachesTheDeviceTest(unittest.TestCase):
         self.assertFalse(any(sent[:lead]), "the first 300 ms sent must be silence")
         self.assertEqual(sent[lead:], self.raw, "then the clip, whole and unchanged, and nothing after it")
 
-    def test_the_defaults_send_the_clip_and_nothing_else_cold_or_warm(self) -> None:
-        """2026-12-01: no lead-in, no wake tone, no tail unless set by hand."""
+    def test_the_defaults_send_the_whole_clip_then_a_silent_tail_cold_or_warm(self) -> None:
+        """2026-12-01: no lead-in and no wake tone, so the clip's first sample is
+        the first one sent, cold or warm; then the whole clip, unchanged; then
+        500 ms of digital silence, so the end of the line is never the end of
+        the stream (the drain tail: "the audio is ending early")."""
         with mock.patch.dict(os.environ, NO_ENV):
             padding = EdgePadding.from_env()
-        self.assertEqual(_samples_sent(padding, self.clip, self.out, cold=True), self.raw)
-        self.assertEqual(_samples_sent(padding, self.clip, self.out, cold=False), self.raw)
+        for cold in (True, False):
+            sent = _samples_sent(padding, self.clip, self.out, cold=cold)
+            self.assertEqual(sent[:len(self.raw)], self.raw, f"cold={cold}: the clip first, untouched")
+            tail = sent[len(self.raw):]
+            self.assertAlmostEqual(_ms(tail), 500, delta=25)
+            self.assertEqual(tail.strip(b"\x00"), b"", "the tail is digital silence")
 
     def test_a_cold_start_sends_a_tone_not_silence_then_the_whole_clip(self) -> None:
         """His 15:24: "i didnt hear the word two in two things": 300 ms of digital

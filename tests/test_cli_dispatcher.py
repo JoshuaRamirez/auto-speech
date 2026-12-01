@@ -414,6 +414,15 @@ class TestCliReplay(BaseCliTestCase):
 class TestCliTransportControls(BaseCliTestCase):
     """Tests for pause, resume, restart, stop, seek."""
 
+    def setUp(self) -> None:
+        super().setUp()
+        # These are the player's own controls: no narrator answers here, whatever
+        # another test left running on the shared socket.
+        no_narrator = Path(tempfile.mkdtemp(prefix="as-nonarr-", dir="/tmp")) / "none.sock"
+        patcher = mock.patch("cli._get_daemon_socket_path", return_value=no_narrator)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_pause_no_session_exits_two(self) -> None:
         stderr = io.StringIO()
         with (

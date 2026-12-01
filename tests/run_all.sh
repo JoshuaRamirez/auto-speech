@@ -133,6 +133,7 @@ CHEAP=(
     test_mlx_summarizer.py
     test_narrator_service.py
     test_queue_robustness.py
+    test_queue_not_interrupt.py
     test_daemon_client.py
     test_apple_say_engine.py
     test_native_audio_sink.py

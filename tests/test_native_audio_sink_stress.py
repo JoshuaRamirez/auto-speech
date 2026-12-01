@@ -54,22 +54,28 @@ def _create_wav(duration_s: float = 0.05, framerate: int = 24000) -> Path:
 
 
 def _count_system_mpv_processes() -> tuple[int, int]:
-    """Returns (total_mpv_processes, zombie_mpv_processes) in the system process table."""
+    """Returns (mpv processes, zombie mpv processes) started by this test
+    process. Only its own children count: the live narrator's player, or any
+    other mpv on the Mac, is not the test's to find (2026-12-01: the suite
+    failed whenever a line was being spoken while it ran)."""
     try:
         out = subprocess.check_output(
-            ["ps", "-A", "-o", "stat,comm"],
+            ["ps", "-A", "-o", "stat=,ppid=,comm="],
             text=True,
             stderr=subprocess.DEVNULL,
         )
     except Exception:
         return 0, 0
 
+    me = os.getpid()
     total = 0
     zombies = 0
     for line in out.strip().splitlines():
-        parts = line.strip().split(None, 1)
-        if len(parts) == 2:
-            stat_col, comm = parts
+        parts = line.strip().split(None, 2)
+        if len(parts) == 3:
+            stat_col, ppid, comm = parts
+            if not ppid.isdigit() or int(ppid) != me:
+                continue
             base_comm = Path(comm).name.lower()
             if base_comm in ("mpv", "(mpv)"):
                 total += 1
@@ -454,7 +460,9 @@ class TestStressEdgeCasesAndErrorHandling(unittest.TestCase):
         wav = _create_wav(duration_s=0.01)
         try:
             sink = NativeAudioSink()
-            with mock.patch("shutil.which", return_value=None):
+            # not on PATH, and not in Homebrew's folders either (the sink looks there too since 2026-10-20)
+            with mock.patch("shutil.which", return_value=None), \
+                    mock.patch("native_audio_sink.MPV_FALLBACK_PATHS", ()):
                 with self.assertRaises(MpvNotInstalledError):
                     sink.play(wav)
         finally:

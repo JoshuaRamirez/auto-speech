@@ -164,7 +164,7 @@ class TestTier4RealWorldScenarios(unittest.TestCase):
         if self.sandbox.socket_path.exists():
             self.sandbox.socket_path.unlink()
 
-        res1 = run_speak_cli("hello before boot", env=self.sandbox.env)
+        res1 = run_speak_cli("hello before boot", env={**self.sandbox.env, "AUTO_SPEECH_AUTOSTART": "never"})  # down, and not started by the client
         self.assertNotEqual(res1.returncode, 0)
 
         # 2. Start daemon socket
@@ -194,7 +194,7 @@ class TestTier4RealWorldScenarios(unittest.TestCase):
                 self.sandbox.socket_path.unlink()
 
         # 5. Client re-runs after stop: must fail again
-        res3 = run_speak_cli("hello after shutdown", env=self.sandbox.env)
+        res3 = run_speak_cli("hello after shutdown", env={**self.sandbox.env, "AUTO_SPEECH_AUTOSTART": "never"})  # down again, and not started by the client
         self.assertNotEqual(res3.returncode, 0)
 
 

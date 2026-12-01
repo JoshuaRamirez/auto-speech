@@ -212,8 +212,9 @@ class TestTier5AdversarialSocketLifecycle(unittest.TestCase):
             res = send_speech_request(f"Cycle {cycle} message", socket_path=self.sock_path)
             self.assertEqual(res, 0, f"Cycle {cycle}: speech request should succeed")
 
-            # Shutdown server
+            # Shutdown server, and the speech control it started, as the narrator's own shutdown does
             svc._stop_socket_server()
+            svc._control_call("close")
             self.assertFalse(self.sock_path.exists(), f"Cycle {cycle}: socket must be unlinked")
             if svc._socket_thread is not None:
                 self.assertFalse(svc._socket_thread.is_alive(), f"Cycle {cycle}: thread must be dead")

@@ -205,6 +205,8 @@ def handle_speak(
             kwargs["session_id"] = session_id
         if args.priority != int(Priority.EXPLICIT_MCP):
             kwargs["priority"] = args.priority
+        if getattr(args, "line_id", None):
+            kwargs["line_id"] = args.line_id
         rc = send_speech_request(text, **kwargs)
         if rc != EXIT_OK:
             print(f"speak: speech request failed: {exc}", file=sys.stderr)

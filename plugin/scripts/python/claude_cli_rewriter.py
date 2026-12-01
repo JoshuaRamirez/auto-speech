@@ -10,7 +10,6 @@ See docs/decisions/ADR-011-claude-cli-rewriter.md.
 
 from __future__ import annotations
 
-import os
 import shutil
 import subprocess
 from pathlib import Path

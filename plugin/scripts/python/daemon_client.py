@@ -49,6 +49,31 @@ class DaemonResponse:
     raw: Optional[dict[str, Any]] = None
 
 
+# 2026-12-01: the old budget was two retries 20 and 40 ms apart, so a line sent
+# while the narrator restarted (launchd's restart takes about a second) fell
+# back to the raw-text socket path and lost its id, priority and session.
+CONNECT_WAIT_ENV = "AUTO_SPEECH_CONNECT_WAIT_S"
+CONNECT_WAIT_S = 8.0
+
+
+AUTOSTART_ENV = "AUTO_SPEECH_AUTOSTART"
+
+
+def autostart_allowed() -> bool:
+    """False when AUTO_SPEECH_AUTOSTART=never: a client never starts a
+    narrator itself (a test of the narrator-down path, or an operator who
+    is holding it down on purpose)."""
+    return os.environ.get(AUTOSTART_ENV, "").strip().lower() != "never"
+
+
+def _connect_wait_default() -> float:
+    raw = os.environ.get(CONNECT_WAIT_ENV, "").strip()
+    try:
+        return max(0.0, float(raw)) if raw else CONNECT_WAIT_S
+    except ValueError:
+        return CONNECT_WAIT_S
+
+
 class DaemonClient:
     """High-performance, zero-subprocess client for the AutoSpeech daemon."""
 
@@ -57,6 +82,7 @@ class DaemonClient:
         socket_path: Optional[Path | str] = None,
         timeout: float = 5.0,
         max_retries: int = 2,
+        connect_wait: Optional[float] = None,
     ) -> None:
         if socket_path is not None:
             self._socket_path = Path(socket_path)
@@ -65,6 +91,10 @@ class DaemonClient:
             self._socket_path = Path(env_override) if env_override else DEFAULT_SOCKET_PATH
         self._timeout = timeout
         self._max_retries = max_retries
+        # How long a request waits for a narrator that is starting or restarting
+        # (no socket yet, or nothing accepting on it). Nothing was sent then, so
+        # waiting can never queue a line twice. A probe (max_retries=0) does not wait.
+        self._connect_wait = (_connect_wait_default() if max_retries > 0 else 0.0) if connect_wait is None else max(0.0, connect_wait)
 
     @property
     def socket_path(self) -> Path:
@@ -75,11 +105,14 @@ class DaemonClient:
         """Checks if daemon socket exists and accepts connections."""
         if not self._socket_path.is_socket():
             return False
+        wait, self._connect_wait = self._connect_wait, 0.0   # a probe answers now: alive or not
         try:
             resp = self.status()
             return resp.status == "ok"
         except Exception:
             return False
+        finally:
+            self._connect_wait = wait
 
     def ensure_daemon_running(self) -> bool:
         """Starts the narrator daemon if it is not already running.
@@ -89,7 +122,7 @@ class DaemonClient:
         if self.is_alive():
             return True
         start_script = Path(__file__).resolve().parents[1] / "shell" / "narrator_service_start.sh"
-        if start_script.is_file():
+        if autostart_allowed() and start_script.is_file():
             try:
                 import subprocess
 
@@ -265,8 +298,11 @@ class DaemonClient:
         last_err: Optional[Exception] = None
 
         ensured = False
-        for attempt in range(self._max_retries + 1):
-            if attempt == 0 and not self._socket_path.is_socket():
+        connect_deadline = time.monotonic() + self._connect_wait
+        pause = 0.05
+        attempt = 0
+        while attempt <= self._max_retries:
+            if not ensured and attempt == 0 and not self._socket_path.is_socket():
                 self.ensure_daemon_running()
                 ensured = True
 
@@ -299,11 +335,18 @@ class DaemonClient:
                 )
             except Exception as e:
                 last_err = e
-                if not ensured and attempt == 0 and isinstance(e, (FileNotFoundError, ConnectionRefusedError)):
+                never_connected = isinstance(e, (FileNotFoundError, ConnectionRefusedError))
+                if not ensured and attempt == 0 and never_connected:
                     self.ensure_daemon_running()
                     ensured = True
+                if never_connected and time.monotonic() < connect_deadline:
+                    # The narrator is starting: nothing was sent, wait and connect again.
+                    time.sleep(min(pause, max(0.0, connect_deadline - time.monotonic())))
+                    pause = min(pause * 2, 0.4)
+                    continue
                 if attempt < self._max_retries:
                     time.sleep(0.02 * (attempt + 1))
+                attempt += 1
             finally:
                 sock.close()
 

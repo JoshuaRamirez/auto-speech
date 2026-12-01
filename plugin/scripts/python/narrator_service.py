@@ -26,7 +26,6 @@ import re
 import queue
 import shutil
 import signal
-import subprocess
 import sys
 import tempfile
 import threading
@@ -179,15 +178,14 @@ def _pid_is_our_daemon(pid: int, cmdline_reader=_pid_cmdline) -> bool:
     return "/narrator_service.py" in cmdline_reader(pid)
 
 
-def _pid_is_mpv(pid: int, cmdline_reader=_pid_cmdline) -> bool:
-    """True iff `pid` is alive AND is an mpv process. Guards against PID reuse."""
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except OSError:
-        return False
-    return "mpv" in cmdline_reader(pid)
+def _kept_alive_by_launchd() -> bool:
+    """True when this narrator is the launchd job (dev.auto-speech.narrator,
+    submitted keep-alive by narrator_service_start.sh). launchd starts it
+    again the moment it exits, so the idle shutdown only made a restart every
+    ten minutes all day (2026-12-01: 60+ a day): each one a window in which a
+    speak found no socket and fell back, and a "meeting: began" said again."""
+    label = os.environ.get("AUTO_SPEECH_LAUNCHD_LABEL", "dev.auto-speech.narrator")
+    return bool(label) and os.environ.get("XPC_SERVICE_NAME", "") == label
 
 
 def _existing_pid() -> int | None:
@@ -968,6 +966,47 @@ class NarratorService:
 
         _log(f"P1 User Barge-in completed: purged {purged} lower items")
 
+    def _barge_in_for_session(self, session_id: str) -> int:
+        """A new prompt in a narrated session: its own tool narration still
+        waiting is dropped, and its own narration playing now is ended. Lines
+        of other sessions and every reply or explicit speak (P1-P3) are left
+        alone. Returns how many waiting lines were dropped."""
+        if not session_id:
+            return 0
+
+        def own_narration(q: Any) -> bool:
+            return (isinstance(q, QueueItem) and q.session_id == session_id
+                    and int(q.priority) >= int(Priority.TOOL_NARRATION))
+
+        dropped = 0
+        arbiter = getattr(self, "_priority_arbiter", None)
+        if arbiter is not None:
+            gone = arbiter.remove_where(own_narration)
+            dropped = len(gone)
+            for q in gone:
+                if q.line_id:
+                    self._line_ledger().dropped(q.line_id, DROP_INTERRUPTED)
+            if gone:
+                self._dropped_phases += dropped
+                self._update_depth(self._tts_queue.qsize())
+        state_lock = getattr(self, "_state_lock", None)
+        active = getattr(self, "_active_item", None)
+        if own_narration(active):
+            if state_lock:
+                with state_lock:
+                    self._interrupted = True
+            else:
+                self._interrupted = True
+            sink = getattr(self, "_sink", None)
+            if sink is not None:
+                try:
+                    sink.interrupt()
+                except Exception as exc:  # noqa: BLE001
+                    _log(f"sink interrupt error: {exc!r}")
+        _log(f"new prompt in {session_id[:8]}: dropped {dropped} of its own narration lines"
+             + ("; its narration in flight ended" if own_narration(active) else "; nothing else touched"))
+        return dropped
+
     def _handle_p2_preemption(self, q_item: QueueItem) -> None:
         """Handles Priority 2 Explicit MCP requests: enqueues sequentially without interrupting active speech."""
         # Route through self._tts_queue.put so QueueProxyFacade increments _unfinished_tasks
@@ -1026,6 +1065,8 @@ class NarratorService:
             )
             if is_busy:
                 self._last_event_ts = time.time()
+            elif _kept_alive_by_launchd():
+                pass   # launchd starts a narrator again the moment one exits: an idle exit is only churn
             elif time.time() - self._last_event_ts > self._idle_shutdown:
                 _log(f"idle for >{self._idle_shutdown}s → shutting down")
                 if self._fsm.can(IDLE_SHUTDOWN):
@@ -1129,17 +1170,12 @@ class NarratorService:
                         self._phases_this_turn = 0
                         continue
 
-                # Immediately interrupt any currently playing audio and purge lower queues!
-                self._handle_p1_interrupt()
-                try:
-                    mpv_pid_file = state_path("auto-speech-mpv.pid")
-                    if mpv_pid_file.is_file():
-                        global_pid = int(mpv_pid_file.read_text().strip())
-                        if _pid_is_mpv(global_pid):
-                            os.kill(global_pid, signal.SIGTERM)
-                        mpv_pid_file.unlink(missing_ok=True)
-                except (OSError, ValueError, ProcessLookupError):
-                    pass
+                # His new prompt makes this session's own tool narration stale: only
+                # that is dropped. Another session's line, a reply, an explicit
+                # speak, are never cut or purged by it (2026-12-01: "they're
+                # interrupting"; this used to stop whatever played and SIGTERM the
+                # player by its pid file, for every session).
+                self._barge_in_for_session(session_id)
 
                 self._classifier.flush(session_id)
                 self._phases_this_turn = 0
@@ -1416,6 +1452,9 @@ class NarratorService:
         arbiter = getattr(self, "_priority_arbiter", None)
         items: list[Any] = []
         if arbiter is not None:
+            # the order the worker will take them in: a reply's next clip first (priority_arbiter.reply_group)
+            if callable(getattr(arbiter, "play_order", None)):
+                return list(arbiter.play_order())
             for band in ("_p1", "_p2", "_p3", "_p4"):
                 items.extend(list(getattr(arbiter, band, ())))
             return items
@@ -2079,6 +2118,13 @@ class NarratorService:
         if getattr(self, "_shutdown_cut", False):
             self._set_aside(text, item, reason=REASON_RESTART, waited=age, existing=held.get("line"))
             _log(f"missed: cut by the shutdown, set aside: {name!r}")
+            return False
+        if getattr(self._sink, "last_cut_from_outside", False) is True and not getattr(self, "_interrupted", False):
+            # Its player was killed by another process (a kill by name, a stop sent
+            # around the narrator): not heard in full, so not recorded heard;
+            # on the missed list to play again (2026-12-01).
+            self._set_aside(text, item, reason=REASON_INTERRUPTED, waited=age, existing=held.get("line"))
+            _log(f"missed: the player was killed from outside the narrator; cut, set aside: {name!r}")
             return False
         outcome = getattr(self._sink, "last_hold", None)
         self._note_hold_ended(outcome)

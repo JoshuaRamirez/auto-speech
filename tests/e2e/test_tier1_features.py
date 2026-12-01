@@ -319,7 +319,7 @@ class TestTier1R2ThinClientIPC(unittest.TestCase):
         if self.sandbox.socket_path.exists():
             self.sandbox.socket_path.unlink()
 
-        res = run_speak_cli("test when down", env=self.sandbox.env)
+        res = run_speak_cli("test when down", env={**self.sandbox.env, "AUTO_SPEECH_AUTOSTART": "never"})  # down, and not started by the client
 
         self.assertNotEqual(
             res.returncode,

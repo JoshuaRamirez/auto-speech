@@ -239,11 +239,13 @@ class TestTier5AdversarialAudioSink(unittest.TestCase):
     def test_tier5_sink_missing_mpv_binary_raises_proper_error(self) -> None:
         """Setting invalid mpv binary raises FileNotFoundError or MpvNotInstalledError."""
         bogus_sink = NativeAudioSink(mpv_path="/path/that/does/not/exist/mpv_bogus")
-        with self.assertRaises(FileNotFoundError):
+        with self.assertRaises((FileNotFoundError, MpvNotInstalledError)):
             bogus_sink.play(self.dummy_wav)
 
         # Resolving via PATH failure
-        with mock.patch("shutil.which", return_value=None):
+        # (and not in Homebrew's folders either: the sink looks there too since 2026-10-20)
+        with mock.patch("shutil.which", return_value=None), \
+                mock.patch("native_audio_sink.MPV_FALLBACK_PATHS", ()):
             default_sink = NativeAudioSink(mpv_path=None)
             with self.assertRaises(MpvNotInstalledError):
                 default_sink.play(self.dummy_wav)
@@ -263,7 +265,11 @@ class TestTier5AdversarialAudioSink(unittest.TestCase):
         th = threading.Thread(target=background_play)
         th.start()
         playback_started.wait(timeout=1.0)
-        time.sleep(0.02)
+        # Interrupts that land before the player exists have nothing to stop:
+        # wait until it runs (the sound-yield check comes first).
+        deadline = time.time() + 0.4
+        while not sink.is_playing and time.time() < deadline:
+            time.sleep(0.005)
 
         # Rapid concurrent interrupt calls from multiple threads
         def interrupt_spam() -> None:
@@ -584,7 +590,8 @@ class TestTier5AdversarialIntegratedWorkflow(unittest.TestCase):
         self.assertEqual(send_speech_request("test payload", socket_path=missing_sock), 1)
 
         # 3. mcp_server.spawn_say_worker handles strings without crashing
-        with mock.patch("subprocess.Popen") as mock_popen:
+        # (it starts speak.py with clean_spawn.GroupChild, posix_spawn, never subprocess.Popen)
+        with mock.patch.object(mcp_server.clean_spawn, "GroupChild") as mock_popen:
             captured = []
             mock_proc = mock.Mock()
             mock_proc.stdin = mock.Mock()
@@ -594,8 +601,8 @@ class TestTier5AdversarialIntegratedWorkflow(unittest.TestCase):
             mcp_server.spawn_say_worker("Test \ud83d\ude00 valid and unicode")
             self.assertTrue(mock_popen.called)
 
-        # 4. mcp_server.spawn_say_worker handles Popen failures gracefully
-        with mock.patch("subprocess.Popen", side_effect=OSError("Process spawn failed")):
+        # 4. mcp_server.spawn_say_worker handles spawn failures gracefully
+        with mock.patch.object(mcp_server.clean_spawn, "GroupChild", side_effect=OSError("Process spawn failed")):
             # Must not raise
             mcp_server.spawn_say_worker("Failed spawn attempt")
 

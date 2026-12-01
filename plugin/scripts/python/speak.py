@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from daemon_client import DEFAULT_SOCKET_PATH, DaemonClient, DaemonResponse, Priority  # noqa: F401
+from daemon_client import DEFAULT_SOCKET_PATH, DaemonClient, DaemonResponse, Priority, autostart_allowed  # noqa: F401
 
 
 def get_socket_path() -> Path:
@@ -29,6 +29,7 @@ def send_speech_request(
     source_hash: str | None = None,
     session_id: str | None = None,
     priority: int = Priority.EXPLICIT_MCP,
+    line_id: str | None = None,
 ) -> int:
     """Transmit text payload to the daemon socket.
 
@@ -43,7 +44,7 @@ def send_speech_request(
         socket_path = get_socket_path()
 
     # If source_hash or session_id is specified, attempt structured Wire 1 JSON via DaemonClient
-    if source_hash is not None or session_id is not None or priority != Priority.EXPLICIT_MCP:
+    if source_hash is not None or session_id is not None or priority != Priority.EXPLICIT_MCP or line_id:
         try:
             client = DaemonClient(socket_path=socket_path, timeout=timeout)
             client_kwargs: dict[str, Any] = {
@@ -52,15 +53,23 @@ def send_speech_request(
             }
             if session_id is not None:
                 client_kwargs["session_id"] = session_id
+            if line_id:
+                client_kwargs["line_id"] = line_id   # one id, one play: a retry never queues it twice (ADR-025)
             resp = client.speak(text, **client_kwargs)
             if resp.status in ("ok", "queued"):
                 return 0
         except Exception:
             pass
+        if line_id:
+            # The raw-text path below has no id, band or session: the line would
+            # play as tool narration, and twice if the first try reached the
+            # narrator. A line with an id is reported failed instead.
+            print(f"Error: auto-speech daemon at {socket_path} did not take line {line_id}", file=sys.stderr)
+            return 1
 
     if not Path(socket_path).is_socket():
         start_script = Path(__file__).resolve().parents[1] / "shell" / "narrator_service_start.sh"
-        if start_script.is_file():
+        if autostart_allowed() and start_script.is_file():
             try:
                 import subprocess
 
