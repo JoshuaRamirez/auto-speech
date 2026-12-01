@@ -247,6 +247,10 @@ internal sealed class E2EDaemonHarness : IDisposable
         psi.Environment[Wire.TmpRootEnv] = TmpRoot;
         psi.Environment[Wire.HomeEnv] = HomeDir;
         if (nullSink) psi.Environment[Wire.SinkEnv] = Wire.NullSink;
+        // Another app's sound on this Mac (a browser tab, music) would hold every test line: sound-yield off here.
+        var config = Path.Combine(HomeDir, ".config", "auto-speech");
+        Directory.CreateDirectory(config);
+        File.WriteAllText(Path.Combine(config, "sound-yield.toml"), "[sound_yield]\nenabled = false\n");
     }
 
     public string Stderr { get { lock (_stderr) return _stderr.ToString(); } }

@@ -88,11 +88,21 @@ public static class CliDispatch
         }
     }
 
-    /// <summary>The verbs the features lane builds. Not wired in this branch: says so and refuses.</summary>
-    public static int FeatureVerb(string verb, string[] rest, TextWriter stdout, TextWriter stderr)
+    /// <summary>The verbs the features lane built: each has its own Cli entry.</summary>
+    public static int FeatureVerb(string verb, string[] rest, TextWriter stdout, TextWriter stderr) => verb switch
     {
-        stderr.WriteLine($"auto-speech {verb}: built by the features lane, not wired in this branch yet");
-        return ExitInvalidInput;
+        "sound-yield" or "yield" => SoundYield.Cli(rest),
+        "speaker" => SpeakerAttribution.Cli(rest),
+        "history" => SpeechHistory.Cli(rest),
+        "doctor" => Doctor.Cli(rest),
+        _ => UpdateVerb(stdout),
+    };
+
+    /// <summary>update: the C# build installs from its checkout; there is no venv to sync.</summary>
+    static int UpdateVerb(TextWriter stdout)
+    {
+        stdout.WriteLine("auto-speech update: rebuild and reinstall with setup/install_csharp.sh from the auto-speech checkout");
+        return ExitOk;
     }
 
     // ---- speak -------------------------------------------------------------------------------

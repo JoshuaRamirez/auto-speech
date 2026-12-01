@@ -520,6 +520,15 @@ public static partial class Daemon
             var holders = SafeWhoHolds();
             if (holders.Count > 0)
             {
+                if (SafeInMeeting())
+                {
+                    // In a meeting a line is never held: it is set aside at once for later.
+                    Queue.Remove(head);
+                    var mid = Missed.Put(head, Missed.MissedStatus, "meeting", holders, now - head.QueuedAt);
+                    Ledger.Dropped(head.LineId, "meeting", 0, mid);
+                    Log($"meeting: set aside {head.LineId} as missed {mid}");
+                    return;
+                }
                 if (head.HoldStartedAt == 0)
                 {
                     head.HoldStartedAt = now;
@@ -561,6 +570,12 @@ public static partial class Daemon
     {
         try { return SoundYield.WhoHolds(); }
         catch (Exception e) { Log($"sound-yield check failed: {e.Message}"); return []; }
+    }
+
+    static bool SafeInMeeting()
+    {
+        try { return SoundYield.InMeeting(); }
+        catch (Exception e) { Log($"meeting check failed: {e.Message}"); return false; }
     }
 
     static void StartRender(Line line)

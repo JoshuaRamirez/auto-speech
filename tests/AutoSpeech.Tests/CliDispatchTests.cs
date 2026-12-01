@@ -585,19 +585,4 @@ public sealed class CliDispatchTests : IDisposable
         Assert.Equal(CliDispatch.ExitInvalidInput, r.Code);
         Assert.Empty(_env.Requests);
     }
-
-    [Theory]
-    [InlineData("sound-yield")]
-    [InlineData("yield")]
-    [InlineData("speaker")]
-    [InlineData("history")]
-    [InlineData("doctor")]
-    [InlineData("update")]
-    public void FeatureVerb_NotWiredYet_ExitsInvalidInput(string verb)
-    {
-        var r = Run(verb);
-
-        Assert.Equal(CliDispatch.ExitInvalidInput, r.Code);
-        Assert.Contains("features lane", r.Out + r.Err);
-    }
 }
