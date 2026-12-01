@@ -1,4 +1,4 @@
-using System.Text.Json.Nodes;
+﻿using System.Text.Json.Nodes;
 
 namespace AutoSpeech.Tests;
 
@@ -61,7 +61,7 @@ public sealed class LedgerTests : IDisposable
     public void Admit_blocks_playing()
     {
         Ledger.Admit("p", "t", Files.Now());
-        Ledger.Playing("p");
+        Ledger.Playing("p", 0);
         var block = Ledger.Admit("p", "t", Files.Now());
         Assert.NotNull(block);
         Assert.Equal("playing", Files.Str(block, "state"));
@@ -101,7 +101,7 @@ public sealed class LedgerTests : IDisposable
     {
         Ledger.Admit("d", "t", Files.Now());
         Ledger.SynthStarted("d");
-        Ledger.Playing("d");
+        Ledger.Playing("d", 0);
         Ledger.Done("d", 4200);
         var rec = Ledger.Get("d")!;
         Assert.Equal("done", Files.Str(rec, "state"));
@@ -117,7 +117,7 @@ public sealed class LedgerTests : IDisposable
     public void Dropped_sets_heard_ms_cut_short_reason_and_missed_id()
     {
         Ledger.Admit("c", "t", Files.Now());
-        Ledger.Playing("c");
+        Ledger.Playing("c", 0);
         Ledger.Dropped("c", "interrupted", 800, "m123");
         var rec = Ledger.Get("c")!;
         Assert.Equal("dropped", Files.Str(rec, "state"));
@@ -155,7 +155,7 @@ public sealed class LedgerTests : IDisposable
     public void Requeued_sets_heard_ms_cut_short_and_counts_retry()
     {
         Ledger.Admit("r", "t", Files.Now());
-        Ledger.Playing("r");
+        Ledger.Playing("r", 0);
         Ledger.Requeued("r", 1500);
         var rec = Ledger.Get("r")!;
         Assert.Equal("queued", Files.Str(rec, "state"));

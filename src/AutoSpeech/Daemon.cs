@@ -200,17 +200,19 @@ public static partial class Daemon
                 return MissedPlay();
             case "interrupt":
                 return Interrupt(Files.Str(req, "session_id"), Files.Str(req, "source"));
+            case "session_prompt":
+                return SessionPrompt(Files.Str(req, "session_id"));
             case "stop":
                 {
                     var n = Queue.Count;
-                    StopCurrent("stopped");
+                    StopCurrent("stopped", false);
                     foreach (var l in Queue) Ledger.Dropped(l.LineId, "stopped");
                     Queue.Clear();
                     _paused = false;
                     return Ok(action, new JsonObject { ["purged"] = n });
                 }
             case "skip":
-                StopCurrent("skipped");
+                StopCurrent("skipped", false);
                 return Ok(action);
             case "pause":
                 _paused = true;
@@ -377,7 +379,7 @@ public static partial class Daemon
         var stopped = false;
         if (_current is not null && (sessionId is null || _current.SessionId == sessionId))
         {
-            StopCurrent("interrupted");
+            StopCurrent("interrupted", setAside: true);
             stopped = true;
         }
         var purged = 0;
@@ -395,13 +397,38 @@ public static partial class Daemon
         return Ok("interrupt", new JsonObject { ["stopped"] = stopped, ["purged"] = purged });
     }
 
-    static void StopCurrent(string reason)
+    /// <summary>He typed a new prompt in one session: that session's turn autoplay (P3) and tool narration (P4)
+    /// are out of date, so they go; its direct speech (P1/P2) stays, and no other session's line is touched.</summary>
+    static JsonObject SessionPrompt(string? sessionId)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId)) return Error("session_prompt", "session_id is required");
+        var stopped = false;
+        if (_current is not null && _current.SessionId == sessionId && _current.Priority >= 3)
+        {
+            StopCurrent("superseded by a new prompt", false);
+            stopped = true;
+        }
+        var purged = 0;
+        foreach (var l in Queue.Where(l => l.SessionId == sessionId && l.Priority >= 3).ToList())
+        {
+            Ledger.Dropped(l.LineId, "superseded by a new prompt");
+            if (!string.IsNullOrEmpty(l.MissedId)) Missed.Remove(l.MissedId);
+            Queue.Remove(l);
+            purged++;
+        }
+        Log($"session_prompt session={sessionId} stopped={stopped} purged={purged}");
+        return Ok("session_prompt", new JsonObject { ["stopped"] = stopped, ["purged"] = purged });
+    }
+
+    static void StopCurrent(string reason, bool setAside = false)
     {
         if (_current is null) return;
         var line = _current;
         _current = null;
         var heard = AudioOut.StopClip();
-        Ledger.Dropped(line.LineId, reason, heard);
+        // A line cut by an interrupt was not heard in full: it goes on the missed list to be played again.
+        var missedId = setAside && line.WavPath is null ? Missed.Put(line, Missed.MissedStatus, "cut short") : "";
+        Ledger.Dropped(line.LineId, reason, heard, missedId);
         if (line.WavPath is null && Pcm.TryGetValue(line.LineId, out var pcm)) History.ExportLater(line, pcm, heard, cutShort: true);
         Pcm.Remove(line.LineId);
         Log($"{reason} {line.LineId} after {heard} ms");
@@ -523,7 +550,7 @@ public static partial class Daemon
         var pcm = head.Render.Result;
         Pcm[head.LineId] = pcm;
         _current = head;
-        Ledger.Playing(head.LineId);
+        Ledger.Playing(head.LineId, (long)(Wav.Seconds(pcm.Length) * 1000));
         var line = head;
         AudioOut.Play(pcm, heard => Inbox.Writer.TryWrite(new Msg("finished", Line: line, Heard: heard)));
         Log($"playing {head.LineId} p{head.Priority} {Wav.Seconds(pcm.Length):0.0}s session={head.SessionId ?? "-"}");

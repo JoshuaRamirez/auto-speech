@@ -45,7 +45,8 @@ Every reply has `"status": "ok" | "queued" | "error"`, `"action"`, and on error 
 | `ping` | — | `{status:ok, pid}` |
 | `speak` | `text`, `priority` (1–4), `session_id?`, `line_id?`, `hold?` (default true), `missed_id?`, `origin_file?`, `sender?`, `source?` | `{status:queued, line_id, position}` or `{status:ok, line:{…ledger record…}}` when the id is already queued/playing/done today |
 | `play_history` | `line_id` or `wav` + `text` | `{status:queued, line_id}` |
-| `interrupt` | `session_id?`, `source?` | stops the playing line **only if it is that session's** (or no session given = stop current), purges that session's queued lines only |
+| `interrupt` | `session_id?`, `source?` | stops the playing line **only if it is that session's** (or no session given = stop current), purges that session's queued lines only; the cut line goes on the missed list (reason "cut short") |
+| `session_prompt` | `session_id` | a new prompt in that session: drops its P3/P4 lines (playing or queued); its P1/P2 and every other session's lines stay |
 | `stop` | — | stops current, purges the whole queue (explicit user stop) |
 | `pause` / `resume` / `restart` | — | |
 | `seek` | `to`: `"+N"`, `"-N"`, `"N"`, `"end"` (seconds), **or** `mode`: `relative`\|`absolute`\|`end` + `seconds` | `{position_ms}` |

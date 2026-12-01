@@ -1,4 +1,4 @@
-using System.Text.Json.Nodes;
+﻿using System.Text.Json.Nodes;
 
 namespace AutoSpeech;
 
@@ -70,13 +70,14 @@ public static class Ledger
         if (Files.Str(r, "state") == "queued" && Files.Num(r, "synth_started") is null) r["synth_started"] = now;
     });
 
-    public static void Playing(string lineId) => Move(lineId, (r, now) =>
+    public static void Playing(string lineId, long durationMs = 0) => Move(lineId, (r, now) =>
     {
         if (Files.Str(r, "state") is "queued" or "playing")
         {
             r["state"] = "playing";
             r["playing_at"] = now;
             r["plays"] = (int)(Files.Num(r, "plays") ?? 0) + 1;
+            r["duration_ms"] = durationMs;
         }
     });
 
