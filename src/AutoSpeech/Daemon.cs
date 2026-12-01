@@ -249,7 +249,13 @@ public static partial class Daemon
                 {
                     var lineId = Files.Str(req, "line_id");
                     var status = Status();
-                    if (!string.IsNullOrEmpty(lineId)) status["line"] = Ledger.Answer(lineId);
+                    if (!string.IsNullOrEmpty(lineId))
+                    {
+                        var line = Ledger.Answer(lineId);
+                        // While it plays, heard_ms is the live position, not the last settled value.
+                        if (_current?.LineId == lineId) line["heard_ms"] = AudioOut.PositionMs;
+                        status["line"] = line;
+                    }
                     return status;
                 }
             case "queue":
