@@ -629,6 +629,12 @@ public static partial class Daemon
         catch (Exception e) { Log($"meeting check failed: {e.Message}"); return false; }
     }
 
+    static bool SafeSelfAnnounced(Line line)
+    {
+        try { return SpeakerAttribution.IsSelfAnnounced(line.Text, line.SessionId); }
+        catch (Exception e) { Log($"self-announced check failed: {e.Message}"); return false; }
+    }
+
     static void StartRender(Line line)
     {
         if (line.Render is not null) return;
@@ -639,7 +645,8 @@ public static partial class Daemon
         }
         else
         {
-            var prefix = SafePrefix(line.SessionId);
+            // A line that already opens with "<desk> here," is not named a second time.
+            var prefix = SafeSelfAnnounced(line) ? null : SafePrefix(line.SessionId);
             line.Spoken = prefix is null ? line.Text : prefix + " " + line.Text;
             Ledger.SynthStarted(line.LineId);
             var spoken = line.Spoken;

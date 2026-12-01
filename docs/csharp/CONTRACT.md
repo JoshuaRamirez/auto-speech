@@ -87,3 +87,9 @@ session's lines.
   a cut line is `dropped` with `cut_short: true`), plus `heard_ms` and `duration_ms`.
 - The Roslyn workspace loads: NativeAOT is publish-only (`-p:PublishAot=true`), and publish uses the patched
   10.0.15 runtime and ILCompiler packs (GHSA-p3jp-9v83-76w9). No ILCompiler PackageReference is needed.
+
+## Known follow-up (not in the first working set)
+
+- Tool narration: `hook narrator` and the MCP `narrate_event` append to `<RuntimeDir>/auto-speech-narrator-events.jsonl`
+  as before, but the C# daemon does not yet read that file and summarise it into P4 speech (the Python narrator used a
+  local MLX model). On 2026-12-01 no session was narrating (one stale enrolment from 22 Nov, no event log on disk).
