@@ -1,0 +1,375 @@
+[
+  {
+    "name": "speak",
+    "title": "Speak text aloud (local text-to-speech)",
+    "description": "Speak text aloud: say, read out loud, voice, narrate, or vocalize the given words as audio on this Mac's speakers. Local text-to-speech (TTS) with Apple neural voice \u2014 no cloud service, no API key. The text is spoken verbatim, so write it the way it should sound (no markdown, code, or tables). Returns immediately; speech is queued behind anything already playing.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "The words to say (1-20000 characters)."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "The Claude Code session speaking (defaults to CLAUDE_CODE_SESSION_ID). The daemon names the desk only when the speaker changes."
+        },
+        "line_id": {
+          "type": "string",
+          "description": "The line's id. A line whose id is already queued, playing or done in the last day is acknowledged and not queued again."
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "autoplay_turn",
+    "title": "Synthesize and speak latest turn response",
+    "description": "Extracts the latest assistant turn for a session, rewrites/summarizes it per the active autoplay mode (verbatim, summary-small, summary-medium, summary-large, or raw), and queues audio playback without requiring OS shell hooks.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "description": "The Claude Code session speaking (defaults to CLAUDE_CODE_SESSION_ID). The daemon names the desk only when the speaker changes."
+        },
+        "transcript_path": {
+          "type": "string",
+          "description": "Optional explicit path to the session transcript JSONL."
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "summary",
+            "verbatim",
+            "raw"
+          ],
+          "description": "Optional override for autoplay mode (defaults to configured mode)."
+        },
+        "size": {
+          "type": "string",
+          "enum": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "description": "Optional override for summary size (defaults to configured size)."
+        },
+        "ordinal": {
+          "type": "integer",
+          "default": 1,
+          "description": "Nth-most-recent assistant turn to extract (default 1 = latest)."
+        },
+        "bypass_llm": {
+          "type": "boolean",
+          "description": "If true, bypasses the rewriting LLM and speaks the raw assistant text."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "narrate_event",
+    "title": "Ingest activity event for real-time narration",
+    "description": "Ingests a lifecycle activity event (PreToolUse, PostToolUse, UserPromptSubmit, Stop, TaskProgress) into the auto-speech narrator pipeline for background narration. Honors session narration enrollment.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "event": {
+          "type": "string",
+          "description": "The event type (e.g., 'PreToolUse', 'PostToolUse', 'UserPromptSubmit', 'Stop')."
+        },
+        "payload": {
+          "type": "object",
+          "description": "Event metadata dictionary (tool_name, tool_input, session_id, etc.)."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Session ID (if not provided inside payload)."
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Working directory for the event."
+        },
+        "line_id": {
+          "type": "string",
+          "description": "The event's id: an event whose id the narrator took in during the last day is ignored."
+        }
+      },
+      "required": [
+        "event"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "playback_control",
+    "title": "Manage audio playback transport and replay",
+    "description": "Controls audio playback: pause, resume, stop (halt and purge queue), restart, seek, or replay a recent line from the speech history.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "pause",
+            "resume",
+            "stop",
+            "restart",
+            "seek",
+            "replay"
+          ],
+          "description": "The transport action to execute."
+        },
+        "target": {
+          "type": "string",
+          "description": "Target position for seek (e.g. '+15', '-10', '0', 'end'). Required for seek."
+        },
+        "ordinal": {
+          "type": "integer",
+          "default": 1,
+          "description": "Recency index for replay (1 = the newest line of the speech history)."
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "session_configure",
+    "title": "Configure session enrollment, mode, and scoping",
+    "description": "Updates session enrollment for autoplay and narration, sets autoplay rewriting modes, and adjusts solo vs all scoping.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "description": "Target session ID. Defaults to current session if unset."
+        },
+        "autoplay": {
+          "type": "string",
+          "enum": [
+            "on",
+            "off",
+            "status"
+          ],
+          "description": "Enable, disable, or query autoplay enrollment for this session."
+        },
+        "narrate": {
+          "type": "string",
+          "enum": [
+            "on",
+            "off",
+            "status"
+          ],
+          "description": "Enable, disable, or query narration enrollment for this session."
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "summary",
+            "verbatim",
+            "raw"
+          ],
+          "description": "Autoplay speech rewrite mode."
+        },
+        "size": {
+          "type": "string",
+          "enum": [
+            "small",
+            "medium",
+            "large"
+          ],
+          "description": "Autoplay summary length."
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "all",
+            "solo",
+            "status"
+          ],
+          "description": "Autoplay scope: 'solo' (only this session speaks) or 'all' (every enrolled session speaks)."
+        },
+        "subsystem": {
+          "type": "string",
+          "enum": [
+            "autoplay",
+            "narrate"
+          ],
+          "description": "Optional subsystem selector for alternative dispatch."
+        },
+        "action": {
+          "type": "string",
+          "description": "Optional action selector for alternative dispatch."
+        },
+        "value": {
+          "type": "string",
+          "description": "Optional value for alternative dispatch."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "sound_yield",
+    "title": "Hold speech while another app plays sound",
+    "description": "By default auto-speech holds its speech while a player app (Music, Spotify, a browser, Zoom, the ChatGPT app, ...) plays sound and speaks once that sound stops; an unknown app's open stream never holds. 'status' shows the switch, the rule, the players list, the exception list and the longest hold; 'on'/'off' switch the behaviour; 'hold-for' with apps=['players'] or ['any'] sets whose sound holds; 'player-add'/'player-remove'/'player-reset' edit the players list; 'add'/'remove'/'clear' edit the exceptions, apps whose sound never holds (bundle ids like com.apple.Music or names like Music); 'check' says who is playing right now, who holds the microphone, and whether speech would hold. A meeting app holding the microphone (Teams, Zoom, FaceTime, a browser on Meet, Slack, Webex, Discord) is a meeting: speech is set aside as missed at once, and one line after the meeting says how many were missed. 'meeting' with apps=['on'] (60 min), ['off'], ['for', '45m'] (8 h at most) or ['status'] is his own meeting mode. Same verbs as `auto-speech yield` and the [sound_yield] config.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "status",
+            "on",
+            "off",
+            "add",
+            "remove",
+            "clear",
+            "check",
+            "hold-for",
+            "player-add",
+            "player-remove",
+            "player-reset",
+            "meeting"
+          ],
+          "description": "status | on | off | add | remove | clear | check | hold-for | player-add | player-remove | player-reset | meeting"
+        },
+        "apps": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "For add/remove/player-add/player-remove: bundle ids or app names; for hold-for: [\"players\"] or [\"any\"]; for meeting: [\"status\"], [\"on\"], [\"off\"] or [\"for\", \"45m\"]."
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "missed",
+    "title": "Speech held or set aside while another app played sound",
+    "description": "A line auto-speech held for another app's sound is never dropped. While it waits it is 'held'; past the longest wait, or when it turns out to be stale backlog once the sound stops, it is 'missed' and stays on this list until it plays. 'list' (default) shows the lines, oldest first; 'play' replays the missed ones in that order, over any other sound, and each leaves the list once it has played; 'clear' forgets them all. Same verbs as `auto-speech missed`, `missed --play`, `missed --clear`.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "play",
+            "clear"
+          ],
+          "description": "list | play | clear (default list)"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "speaker",
+    "title": "Name the desk only when the speaker changes",
+    "description": "Speech opens with '<desk> here,' only when the session speaking differs from the last one heard, or after a quiet gap (15 minutes by default). Names come from the desk agents' notes; a line that already opens with its own name is not doubled. 'status' shows the switch, the gap and how many desks are known; 'on'/'off' switch it; 'gap' sets the quiet gap in seconds; 'name' says what to call a session (wins over the notes); 'forget' drops that; 'who' says what a session would be announced as. Same verbs as `auto-speech speaker` and the [speaker] config.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "status",
+            "on",
+            "off",
+            "gap",
+            "name",
+            "forget",
+            "who"
+          ],
+          "description": "status | on | off | gap | name | forget | who (default status)"
+        },
+        "seconds": {
+          "type": "number",
+          "description": "For gap: the quiet gap in seconds."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "For name/forget/who: the session (who defaults to this server's own)."
+        },
+        "name": {
+          "type": "string",
+          "description": "For name: what to say for the session."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "history",
+    "title": "Every line played, kept as a WAV and a sidecar, up to max_gb on disk",
+    "description": "Each line auto-speech plays is kept as a WAV with a JSON sidecar (its text, when it was spoken, who sent it, priority, duration, and word timings, estimated and marked so when the synthesizer gives none). The store holds up to `max_gb` on disk (20 GB by default), the oldest pruned first. A line set aside by a meeting or another app's sound is kept only once it plays. 'list' (default) shows the newest `keep` lines (200) with their WAV paths ('count' how many, 'as_json' for the sidecars); 'status' shows the settings; 'on'/'off' switch the export; 'max-gb' bounds the store ('gb'); 'keep' sets how many of the newest lines the player's view shows ('count'; deletes nothing); 'player-on'/'player-off' switch the UI Utility's speech control: what plays, with the history and missed lines below it (default off, never opened during a hold). Same verbs as `auto-speech history` and the [history] config.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "status",
+            "on",
+            "off",
+            "max-gb",
+            "keep",
+            "player-on",
+            "player-off"
+          ],
+          "description": "list | status | on | off | max-gb | keep | player-on | player-off (default list)"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "For keep: N, how many of the newest lines the player's view shows. For list: how many to show (default keep)."
+        },
+        "gb": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "For max-gb: the most the store may hold on disk, in GB (default 20)."
+        },
+        "as_json": {
+          "type": "boolean",
+          "default": false,
+          "description": "For list: the sidecars as JSON."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "doctor",
+    "title": "Run system health checks and diagnostics",
+    "description": "Runs comprehensive health checks across binaries, Python virtual environment, disk headroom, logs, daemon status, queue depths, scopes, and configuration.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "as_json": {
+          "type": "boolean",
+          "default": false,
+          "description": "If true, returns structured JSON output. If false, returns human-readable text report."
+        },
+        "json_format": {
+          "type": "boolean",
+          "default": false,
+          "description": "Alias for as_json."
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+]

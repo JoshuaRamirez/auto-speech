@@ -37,3 +37,8 @@ plugins/**/.remember/
 # Agents' working files: local only, not needed publicly (#m1021-1314-d03d)
 /PROJECT.md
 /TEST_READY.md
+# .NET
+**/bin/Debug/
+**/bin/Release/
+**/obj/
+artifacts/
