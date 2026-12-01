@@ -15,7 +15,6 @@ import isolation  # noqa: F401,E402,I001  -- before any auto-speech module: priv
 import json
 import os
 import queue
-import signal
 import socket
 import sys
 import tempfile
@@ -35,6 +34,7 @@ os.environ.setdefault("AUTO_SPEECH_MISSED_FILE", os.path.join(os.environ["AUTO_S
 from state_paths import state_path  # noqa: E402
 
 import narrator_service
+from priority_arbiter import Priority, QueueItem  # noqa: E402
 
 
 def _bare_service(max_queue: int):
@@ -123,35 +123,6 @@ def test_pid_is_our_daemon_false_for_dead_pid() -> None:
         )
         is False
     )
-
-
-def test_pid_is_mpv_true_for_matching_cmdline() -> None:
-    assert (
-        narrator_service._pid_is_mpv(
-            os.getpid(),
-            cmdline_reader=lambda _p: "/opt/homebrew/bin/mpv --really-quiet audio.wav",
-        )
-        is True
-    )
-
-
-def test_pid_is_mpv_false_for_recycled_pid() -> None:
-    assert (
-        narrator_service._pid_is_mpv(
-            os.getpid(),
-            cmdline_reader=lambda _p: "/Applications/Slack.app/Contents/MacOS/Slack",
-        )
-        is False
-    )
-
-
-def test_pid_is_mpv_false_for_dead_pid() -> None:
-    assert narrator_service._pid_is_mpv(999999) is False
-
-
-def test_pid_is_mpv_false_for_nonpositive_pid() -> None:
-    assert narrator_service._pid_is_mpv(0) is False
-    assert narrator_service._pid_is_mpv(-1) is False
 
 
 def test_sweep_removes_old_session_markers_but_not_fresh_ones() -> None:
@@ -538,6 +509,8 @@ def test_process_chunk_user_prompt_submit_interrupts_audio_sink() -> None:
     svc._phases_this_turn = 3
     svc._tts_queue = queue.Queue()
     svc._last_event_ts = 0.0
+    # its own tool narration is what plays: that, and only that, a new prompt ends (2026-12-01)
+    svc._active_item = QueueItem(priority=Priority.TOOL_NARRATION, payload="x", session_id="test-session-123")
 
     with tempfile.TemporaryDirectory() as home_str:
         home = Path(home_str)
@@ -560,7 +533,7 @@ def test_process_chunk_user_prompt_submit_interrupts_audio_sink() -> None:
         with patch.object(Path, "home", staticmethod(lambda: home)):
             svc._process_chunk(chunk)
 
-    assert sink.interrupted is True, "UserPromptSubmit must call sink.interrupt() when autoplay is off"
+    assert sink.interrupted is True, "UserPromptSubmit ends its own session's narration in flight"
     assert svc._phases_this_turn == 0
 
 
@@ -639,90 +612,101 @@ def test_get_summarizer_defensively_initializes_lock() -> None:
     assert isinstance(svc._summarizer_lock, type(threading.Lock()))
 
 
-def test_user_prompt_submit_does_not_kill_non_mpv_pid() -> None:
-    """Verifies that an unrelated process whose PID happens to match a stale mpv.pid is NOT killed."""
+def _prompt_submit_chunk(session_id: str) -> bytes:
+    return (
+        json.dumps(
+            {
+                "event": "UserPromptSubmit",
+                "ts": time.time(),
+                "payload": {"session_id": session_id, "conversation_history": "User: hi"},
+            }
+        )
+        + "\n"
+    ).encode("utf-8")
+
+
+def _narrating_service(sink) -> "narrator_service.NarratorService":
     svc = narrator_service.NarratorService.__new__(narrator_service.NarratorService)
     svc._classifier = MagicMock()
-    svc._sink = _MockSink()
+    svc._sink = sink
     svc._is_cron_tick = lambda _p: False
     svc._phases_this_turn = 5
     svc._get_summarizer = lambda: None
+    arbiter = narrator_service.PriorityArbiter()
+    svc._priority_arbiter = arbiter
+    svc._tts_queue = narrator_service.QueueProxyFacade(arbiter)
+    svc._update_depth = lambda d: None
+    svc._dropped_phases = 0
+    svc._state_lock = threading.Lock()
+    svc._interrupted = False
+    svc._active_item = None
+    return svc
 
+
+def test_user_prompt_submit_never_kills_a_player_by_its_pid_file() -> None:
+    """2026-12-01 ("they're interrupting"): a new prompt in a narrated session
+    used to SIGTERM whatever mpv the pid file named, another session's line
+    included. Nothing is killed by pid now, and the pid file is left alone."""
+    svc = _narrating_service(_MockSink())
     session_id = "test-session-pid-safety"
     with tempfile.TemporaryDirectory() as tmp_dir:
         home = Path(tmp_dir)
         sessions_dir = home / ".claude" / "auto-speech-narrate-sessions"
         sessions_dir.mkdir(parents=True)
         (sessions_dir / session_id).touch()
-
-        fake_pid = 77777
         mpv_pid_file = state_path("auto-speech-mpv.pid")
-        mpv_pid_file.write_text(str(fake_pid))
-
-        chunk = (
-            json.dumps(
-                {
-                    "event": "UserPromptSubmit",
-                    "ts": time.time(),
-                    "payload": {"session_id": session_id, "conversation_history": "User: hi"},
-                }
-            )
-            + "\n"
-        ).encode("utf-8")
-
-        with (
-            patch.object(Path, "home", staticmethod(lambda: home)),
-            patch.object(os, "kill") as mock_kill,
-            patch.object(narrator_service, "_pid_is_mpv", return_value=False),
-        ):
-            svc._process_chunk(chunk)
-
-            # os.kill must NOT have been called on fake_pid
-            mock_kill.assert_not_called()
-            # Stale PID file must have been unlinked
-            assert not mpv_pid_file.exists()
+        mpv_pid_file.write_text("88888")
+        try:
+            with (
+                patch.object(Path, "home", staticmethod(lambda: home)),
+                patch.object(os, "kill") as mock_kill,
+            ):
+                svc._process_chunk(_prompt_submit_chunk(session_id))
+            assert not [c for c in mock_kill.call_args_list if c.args and c.args[0] == 88888]
+            assert mpv_pid_file.read_text() == "88888"
+        finally:
+            mpv_pid_file.unlink(missing_ok=True)
 
 
-def test_user_prompt_submit_kills_and_unlinks_mpv_pid() -> None:
-    """Verifies that an authentic mpv process in mpv.pid is terminated with SIGTERM and unlinked."""
-    svc = narrator_service.NarratorService.__new__(narrator_service.NarratorService)
-    svc._classifier = MagicMock()
-    svc._sink = _MockSink()
-    svc._is_cron_tick = lambda _p: False
-    svc._phases_this_turn = 5
-    svc._get_summarizer = lambda: None
-
-    session_id = "test-session-pid-kill"
+def test_user_prompt_submit_leaves_other_sessions_lines_playing_and_queued() -> None:
+    sink = MagicMock()
+    svc = _narrating_service(sink)
+    me, other = "sess-me", "sess-other"
+    svc._active_item = QueueItem(priority=Priority.AUTOPLAY, payload="x", session_id=other, line_id="turn-o")
+    for q in (
+        QueueItem(priority=Priority.AUTOPLAY, payload="o2", session_id=other, line_id="turn-o-c2"),
+        QueueItem(priority=Priority.TOOL_NARRATION, payload="o-narr", session_id=other),
+        QueueItem(priority=Priority.EXPLICIT_MCP, payload="mine-explicit", session_id=me),
+        QueueItem(priority=Priority.AUTOPLAY, payload="mine-reply", session_id=me),
+        QueueItem(priority=Priority.TOOL_NARRATION, payload="mine-narr-1", session_id=me),
+        QueueItem(priority=Priority.TOOL_NARRATION, payload="mine-narr-2", session_id=me),
+    ):
+        svc._tts_queue.put(q)
     with tempfile.TemporaryDirectory() as tmp_dir:
         home = Path(tmp_dir)
-        sessions_dir = home / ".claude" / "auto-speech-narrate-sessions"
-        sessions_dir.mkdir(parents=True)
-        (sessions_dir / session_id).touch()
+        (home / ".claude" / "auto-speech-narrate-sessions").mkdir(parents=True)
+        (home / ".claude" / "auto-speech-narrate-sessions" / me).touch()
+        with patch.object(Path, "home", staticmethod(lambda: home)):
+            svc._process_chunk(_prompt_submit_chunk(me))
+    sink.interrupt.assert_not_called()          # the other session's line plays on
+    assert svc._interrupted is False
+    left = [q.payload for q in svc._priority_arbiter.waiting()]
+    assert left == ["mine-explicit", "o2", "mine-reply", "o-narr"]   # only my stale narration went
+    assert svc._phases_this_turn == 0
 
-        fake_pid = 88888
-        mpv_pid_file = state_path("auto-speech-mpv.pid")
-        mpv_pid_file.write_text(str(fake_pid))
 
-        chunk = (
-            json.dumps(
-                {
-                    "event": "UserPromptSubmit",
-                    "ts": time.time(),
-                    "payload": {"session_id": session_id, "conversation_history": "User: hi"},
-                }
-            )
-            + "\n"
-        ).encode("utf-8")
-
-        with (
-            patch.object(Path, "home", staticmethod(lambda: home)),
-            patch.object(os, "kill") as mock_kill,
-            patch.object(narrator_service, "_pid_is_mpv", return_value=True),
-        ):
-            svc._process_chunk(chunk)
-
-            mock_kill.assert_called_once_with(fake_pid, signal.SIGTERM)
-            assert not mpv_pid_file.exists()
+def test_user_prompt_submit_ends_its_own_narration_in_flight() -> None:
+    sink = MagicMock()
+    svc = _narrating_service(sink)
+    svc._active_item = QueueItem(priority=Priority.TOOL_NARRATION, payload="x", session_id="sess-me")
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        home = Path(tmp_dir)
+        (home / ".claude" / "auto-speech-narrate-sessions").mkdir(parents=True)
+        (home / ".claude" / "auto-speech-narrate-sessions" / "sess-me").touch()
+        with patch.object(Path, "home", staticmethod(lambda: home)):
+            svc._process_chunk(_prompt_submit_chunk("sess-me"))
+    sink.interrupt.assert_called_once()
+    assert svc._interrupted is True
 
 
 def test_tts_worker_recovers_from_item_error() -> None:
@@ -1819,10 +1803,6 @@ def main() -> int:
         test_pid_is_our_daemon_true_for_matching_cmdline,
         test_pid_is_our_daemon_false_for_recycled_pid,
         test_pid_is_our_daemon_false_for_dead_pid,
-        test_pid_is_mpv_true_for_matching_cmdline,
-        test_pid_is_mpv_false_for_recycled_pid,
-        test_pid_is_mpv_false_for_dead_pid,
-        test_pid_is_mpv_false_for_nonpositive_pid,
         test_sweep_removes_old_session_markers_but_not_fresh_ones,
         test_sweep_tolerates_missing_dirs,
         test_process_chunk_filters_events_without_session_marker,
@@ -1839,8 +1819,9 @@ def main() -> int:
         test_process_chunk_user_prompt_submit_interrupts_audio_sink,
         test_user_prompt_submit_preserves_autoplay_playback_and_queue,
         test_get_summarizer_defensively_initializes_lock,
-        test_user_prompt_submit_does_not_kill_non_mpv_pid,
-        test_user_prompt_submit_kills_and_unlinks_mpv_pid,
+        test_user_prompt_submit_never_kills_a_player_by_its_pid_file,
+        test_user_prompt_submit_leaves_other_sessions_lines_playing_and_queued,
+        test_user_prompt_submit_ends_its_own_narration_in_flight,
         test_tts_worker_recovers_from_item_error,
         test_socket_server_startup_unlinks_stale_socket_and_cleans_up_on_stop,
         test_socket_server_enqueues_text_to_tts_queue,

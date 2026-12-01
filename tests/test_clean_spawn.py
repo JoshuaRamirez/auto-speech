@@ -92,7 +92,10 @@ class TestKernelProcs(unittest.TestCase):
         assert table is not None
         ppid, command = table[os.getpid()]
         self.assertEqual(ppid, os.getppid())
-        self.assertIn("test_clean_spawn", command + " ".join(sys.argv))
+        # the kernel's command line is this process's own: its program and its first argument
+        # (the file run alone, or pytest running the whole suite)
+        # (the file run alone: its name; run by pytest: the arguments pytest was given)
+        self.assertIn(" ".join(sys.argv[1:]) if sys.argv[1:] else "test_clean_spawn", command)
         self.assertGreater(len(table), 20)
         self.assertEqual(kernel_procs.parent_and_command(os.getpid())[0], os.getppid())
         self.assertIsNone(kernel_procs.parent_and_command(999_999))

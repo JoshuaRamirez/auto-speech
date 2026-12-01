@@ -9,6 +9,33 @@ The Chrome extension under `chrome-extension/` is versioned independently
 
 ## [Unreleased]
 
+### Fixed
+- **Lines queue and play whole again (2026-12-01).** His 11:52: "your audio
+  things via autospeech aren't queuing, they're interrupting ... also the
+  audio is ending early". Root causes and proof in
+  `docs/2026-12-01-queuing-and-early-end-rca.md`:
+  - The silent 500 ms tail is back by default (`AUTO_SPEECH_TAIL_MS`): with
+    no tail, mpv closed the output before the last syllable had crossed the
+    Bluetooth hop, and the next line's mpv opened 30-160 ms later, so each
+    line lost its end and the next seemed to cut in. The lead-in and the
+    wake tone stay off; the tail is silence.
+  - A reply said in several clips is never split: its next clip plays
+    before any other line but a barge-in, whatever the other line's band.
+  - A new prompt in a narrated session drops only that session's own tool
+    narration; it no longer stops other sessions' lines or SIGTERMs the
+    player named in `auto-speech-mpv.pid`.
+  - The launchd narrator no longer exits every 10 idle minutes (launchd
+    restarted it at once, 60+ times a day).
+  - A client waits up to 8 s (`AUTO_SPEECH_CONNECT_WAIT_S`) for a narrator
+    that is starting, instead of 60 ms; a line with an id never falls back
+    to the bare-text path that drops its id, band and session.
+    `AUTO_SPEECH_AUTOSTART=never` keeps a client from starting a narrator.
+  - A player killed by another process is a cut line on the missed list,
+    not a line recorded as heard.
+  - `uv run pytest` is green (it ran 15 failures on main): one environment
+    per test file, as `tests/run_all.sh` gives, and stale expectations
+    brought up to date.
+
 ### Removed
 - **Edge padding is off by default.** His words, 2026-12-01 09:58: "remove
   whatever compensation hacks u put in b/c of the headphones lag". The
@@ -16,7 +43,8 @@ The Chrome extension under `chrome-extension/` is versioned independently
   and `AUTO_SPEECH_TAIL_MS` (500) are now 0. With no setting, mpv gets no
   audio filter and plays the clip as it is: no 25 Hz wake tone before a
   first line, no silent lead-in, no silent tail. Setting one of the three
-  still turns that part on, as before.
+  still turns that part on, as before. (The tail came back the same day:
+  see Fixed.)
 
 ### Added
 - **The speech control's 10-30 round, caller side of UI Utility contract

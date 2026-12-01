@@ -234,7 +234,8 @@ class NativeAudioSink:
                 the default gate (DEFAULT_SOUND_YIELD_FACTORY); False means
                 no gate at all (never hold).
             padding: Any quiet or wake tone mpv plays before and after each
-                clip (edge_padding.py); none unless set by its env settings.
+                clip (edge_padding.py); by default only the silent 500 ms
+                tail that lets the end of a line drain to the headphones.
                 None reads AUTO_SPEECH_LEAD_IN_MS and AUTO_SPEECH_TAIL_MS;
                 unset means the defaults.
         """
@@ -264,6 +265,7 @@ class NativeAudioSink:
         self._ipc_path: Path | None = None
         self._last_position: float | None = None
         self._speed: float = 1.0
+        self._last_cut_from_outside: bool = False
 
     @property
     def stall_seconds(self) -> float:
@@ -274,6 +276,13 @@ class NativeAudioSink:
     @stall_seconds.setter
     def stall_seconds(self, value: float) -> None:
         self._stall_seconds = max(0.0, float(value))
+
+    @property
+    def last_cut_from_outside(self) -> bool:
+        """True when the last play's mpv was killed by a signal this sink did
+        not send (not interrupt(), not the stall watch): the line was cut by
+        another process, so it was not heard in full."""
+        return self._last_cut_from_outside
 
     @property
     def last_position(self) -> float | None:
@@ -383,6 +392,10 @@ class NativeAudioSink:
     def _resolve_mpv(self) -> str:
         """Resolve mpv binary path, raising MpvNotInstalledError if not found."""
         if self._custom_mpv_path:
+            # Checked here: started through taskpolicy (boosted_argv), a missing
+            # player would only show as taskpolicy's exit 66 after the hold.
+            if not (os.path.isfile(self._custom_mpv_path) and os.access(self._custom_mpv_path, os.X_OK)):
+                raise MpvNotInstalledError(f"mpv not found at {self._custom_mpv_path}")
             return self._custom_mpv_path
         binary = shutil.which("mpv")
         if binary:
@@ -431,6 +444,7 @@ class NativeAudioSink:
 
         # Serializes playback across threads: only one file plays at a time.
         with self._playback_lock:
+            self._last_cut_from_outside = False
             if not hold:
                 self._last_hold = None
             elif not self._await_sound_yield(path, already_waited=already_waited, on_hold=on_hold):
@@ -490,9 +504,16 @@ class NativeAudioSink:
                     except OSError:
                         pass
 
-            # If interrupted, return cleanly without error.
-            if interrupted or retcode in (-signal.SIGTERM, -signal.SIGKILL, 143, 137):
-                logger.info("Playback interrupted for %s", path)
+            # If interrupted, return cleanly without error. A player killed by a
+            # signal nobody here sent (a kill by name, another tool's stop) is noted:
+            # the line was cut, not heard in full (2026-12-01).
+            killed = retcode in (-signal.SIGTERM, -signal.SIGKILL, 143, 137)
+            self._last_cut_from_outside = bool(killed and not interrupted)
+            if interrupted or killed:
+                if self._last_cut_from_outside:
+                    logger.warning("Playback of %s was ended by an outside signal (exit %s)", path, retcode)
+                else:
+                    logger.info("Playback interrupted for %s", path)
                 return
 
             if retcode != 0:

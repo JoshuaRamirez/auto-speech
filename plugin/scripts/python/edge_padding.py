@@ -27,15 +27,28 @@ WARM_SECONDS finds the device awake and keeps the short silent lead-in.
 Everything is added by mpv as it plays (an audio filter on its command line).
 The clip on disk, the speech history and the word timings are untouched.
 
-Off by default since 2026-12-01. His words that day: "remove whatever
-compensation hacks u put in b/c of the headphones lag". All three defaults are
-0, so mpv gets no filter and plays the clip as it is: no silent lead-in, no
-wake tone, no tail.
+Lead-in and wake tone off since 2026-12-01. His words that day: "remove
+whatever compensation hacks u put in b/c of the headphones lag". Both
+defaults are 0: nothing is heard or waited for before a line.
+
+The tail is not one of those, and is back on by default (500 ms of digital
+silence) the same day. His words, 11:52: "the audio is ending early". It is
+the stream's drain, not a sound: mpv starts once per line and closes the
+output at the clip's end, the adapter is still carrying the last ~100-200 ms
+over its radio hop then, and the clip itself has only 50-80 ms of quiet after
+the last word (measured on his lines of 2026-12-01). With the next line
+rendered while one plays (ae30bd2) the next mpv opens the output 30-60 ms
+later, so with no tail the last syllable was dropped and the next line
+seemed to cut in over it: both of his reports from one cause
+(docs/2026-12-01-queuing-and-early-end-rca.md). The tail is silence, so
+nothing is added that can be heard; it keeps the stream open until the end
+of the speech has reached the headphones, and leaves a short breath between
+queued lines.
 
 AUTO_SPEECH_WAKE_MS (cold lead-in), AUTO_SPEECH_LEAD_IN_MS (warm lead-in) and
-AUTO_SPEECH_TAIL_MS still turn a padding on, in milliseconds (0 turns one off;
-a cold start with no wake lead-in gets the warm one); unset or unreadable means
-the default, 0.
+AUTO_SPEECH_TAIL_MS set the lengths in milliseconds (0 turns one off; a cold
+start with no wake lead-in gets the warm one); unset or unreadable means the
+default: 0, 0 and 500.
 """
 
 from __future__ import annotations
@@ -48,7 +61,7 @@ LEAD_IN_ENV = "AUTO_SPEECH_LEAD_IN_MS"
 TAIL_ENV = "AUTO_SPEECH_TAIL_MS"
 DEFAULT_WAKE_MS = 0
 DEFAULT_LEAD_IN_MS = 0
-DEFAULT_TAIL_MS = 0
+DEFAULT_TAIL_MS = 500  # silent drain: the end of a line reaches the headphones before the stream closes
 MAX_PAD_MS = 3000
 
 # A play that starts within this long of the last one's end finds the device awake.

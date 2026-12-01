@@ -104,9 +104,8 @@ class TestSinkAudioOutput(unittest.TestCase):
             sink = NativeAudioSink(sound_yield=False, audio_output="null")
         argv = sink.mpv_argv("/x/mpv", self.wav)
         self.assertEqual(argv[0], "/x/mpv")
-        # the output, then the file: no padding filter by default (edge_padding.py, off since 2026-12-01)
-        self.assertEqual(argv[-2:], ["--ao=null", str(self.wav)])
-        self.assertFalse([a for a in argv if a.startswith("--af")], argv)
+        # the output, the silent drain tail, then the file (edge_padding.py: no lead-in or tone, a 500 ms tail)
+        self.assertEqual(argv[-3:], ["--ao=null", "--af=lavfi=[apad=pad_dur=0.5]", str(self.wav)])
         self.assertIn("--input-media-keys=no", argv)
 
 

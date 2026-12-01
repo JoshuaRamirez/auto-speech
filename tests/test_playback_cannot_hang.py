@@ -41,6 +41,30 @@ from voice_profile import VoiceProfile  # noqa: E402
 
 PROFILE = VoiceProfile("test_voice", 1.0, 15.0, "2026-10-03T00:00:00Z", 100)
 
+# The daemon's own paths are fixed when narrator_service is first imported.
+# Run alone (tests/run_all.sh) that is just above, under _TMP; in one pytest
+# process another file may have imported it first. These tests read the
+# paths under _TMP, so the module's are pointed there while they run.
+_OWN_PATHS = {
+    "SYNTH_DIR": Path(_TMP) / "auto-speech-synth",
+    "PROGRESS_FILE": Path(_TMP) / "auto-speech-narration-progress",
+}
+
+
+def setup_module() -> None:
+    global _SAVED_PATHS
+    _SAVED_PATHS = {name: getattr(narrator_service, name) for name in _OWN_PATHS}
+    for name, path in _OWN_PATHS.items():
+        setattr(narrator_service, name, path)
+
+
+def teardown_module() -> None:
+    for name, path in _SAVED_PATHS.items():
+        setattr(narrator_service, name, path)
+
+
+_SAVED_PATHS: dict = {}
+
 
 def _silent_wav(seconds: float) -> Path:
     path = Path(tempfile.mkstemp(prefix="hang_", suffix=".wav", dir=_TMP)[1])

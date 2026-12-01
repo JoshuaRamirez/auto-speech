@@ -15,6 +15,7 @@ import collections
 import itertools
 import logging
 import queue
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -71,8 +72,29 @@ class QueueItem:
             self.timestamp = self.enqueued_at
 
 
+# A reply said in several clips carries one line id per clip: "<id>", then
+# "<id>-c2", "<id>-c3", ... (the desk's SpeechProofRules.ClipLineId).
+_CLIP_SUFFIX = re.compile(r"-c\d+$")
+
+
+def reply_group(item: Any) -> str:
+    """The reply a queued line is one clip of: its session and its line id
+    without the clip suffix; "" when it names no line (it is a reply of its
+    own). Two clips of one reply share a group; nothing else does."""
+    if not isinstance(item, QueueItem) or not item.line_id:
+        return ""
+    return f"{item.session_id or ''}\n{_CLIP_SUFFIX.sub('', item.line_id)}"
+
+
 class PriorityArbiter:
-    """Thread-safe 4-tier priority arbiter managing speech execution bands."""
+    """Thread-safe 4-tier priority arbiter managing speech execution bands.
+
+    Within the bands, a reply said in several clips is never split: once one
+    of its clips is taken, its next clip waiting is taken before anything
+    else but a P1 barge-in, whatever band either is in (2026-12-01: "your
+    audio things via autospeech aren't queuing, they're interrupting"; a
+    line at P2 used to land between clip 2 and clip 3 of another session's
+    reply at P3)."""
 
     def __init__(self, maxsize: int = 32) -> None:
         self.maxsize = int(maxsize)
@@ -302,11 +324,23 @@ class PriorityArbiter:
         return removed
 
     def waiting(self) -> list[QueueItem]:
-        """What waits, in the order it will play: P1, then P2, P3 and P4,
-        each first in, first out. The item in hand is not in it."""
+        """What waits, in the order it will play: P1, then the next clip of the
+        reply in hand, then P2, P3 and P4, each first in, first out. The item
+        in hand is not in it."""
+        return [q for q in self.play_order() if isinstance(q, QueueItem) and q.payload is not None]
+
+    def play_order(self) -> list[Any]:
+        """Everything queued, in the order dequeue will hand it out."""
         with self._lock:
-            return [q for band in (self._p1, self._p2, self._p3, self._p4) for q in band
-                    if isinstance(q, QueueItem) and q.payload is not None]
+            order = [q for band in (self._p1, self._p2, self._p3, self._p4) for q in band]
+            group = reply_group(self._active_item)
+            if group:
+                follow = next((q for band in (self._p2, self._p3, self._p4) for q in band
+                               if reply_group(q) == group), None)
+                if follow is not None:
+                    order.remove(follow)
+                    order.insert(len(self._p1), follow)
+            return order
 
     def move(self, queue_id: str, to: int) -> int | None:
         """Move the waiting item `queue_id` to index `to` of the play order.
@@ -378,12 +412,28 @@ class PriorityArbiter:
     def mutex(self) -> threading.Lock:
         return self._lock
 
+    def _next_clip_of_active_reply_locked(self) -> QueueItem | None:
+        """The earliest waiting clip of the reply whose clip was taken last,
+        taken out of its band; None when there is none."""
+        group = reply_group(self._active_item)
+        if not group:
+            return None
+        for band in (self._p2, self._p3, self._p4):
+            for q in band:
+                if reply_group(q) == group:
+                    band.remove(q)
+                    return q
+        return None
+
     def _total_depth_locked(self) -> int:
         return len(self._p1) + len(self._p2) + len(self._p3) + len(self._p4)
 
     def _pop_highest_locked(self) -> QueueItem:
         if self._p1:
             return self._p1.popleft()
+        follow = self._next_clip_of_active_reply_locked()
+        if follow is not None:
+            return follow
         if self._p2:
             return self._p2.popleft()
         if self._p3:

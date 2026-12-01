@@ -108,7 +108,8 @@ class TestNativeAudioSink(unittest.TestCase):
                         "--keep-open=no",
                         "--idle=no",
                         "--input-media-keys=no",
-                        str(wav_path),   # no padding filter: edge padding is off by default (edge_padding.py, 2026-12-01)
+                        "--af=lavfi=[apad=pad_dur=0.5]",  # the silent drain tail only: no lead-in, no tone (edge_padding.py, 2026-12-01)
+                        str(wav_path),
                     ],
                 )
                 kwargs = dict(mock_popen.call_args[1])
@@ -233,8 +234,11 @@ class TestNativeAudioSink(unittest.TestCase):
         mock_proc.poll.return_value = None
 
         custom_bin = "/custom/bin/my_mpv"
+        real = os.path.isfile
         with (
             mock.patch("subprocess.Popen", return_value=mock_proc) as mock_popen,
+            mock.patch("os.path.isfile", side_effect=lambda p: p == custom_bin or real(p)),
+            mock.patch("os.access", return_value=True),
             mock.patch.dict(os.environ, {"AUTO_SPEECH_QOS_BOOST": "0"}),   # the bare argv, no taskpolicy wrap
         ):
             try:

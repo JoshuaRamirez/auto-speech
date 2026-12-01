@@ -321,11 +321,12 @@ def test_stuck_worker_threads_are_named_so_the_daemon_can_exit_past_them() -> No
     t = threading.Thread(target=gate.wait, name="tts-worker_0", daemon=False)
     t.start()
     try:
-        assert "tts-worker_0" in [x.name for x in ns._stuck_threads()]
+        assert t in ns._stuck_threads()
     finally:
         gate.set()
         t.join()
-    assert "tts-worker_0" not in [x.name for x in ns._stuck_threads()]
+    # this thread, once ended, is not stuck (another test's worker of the same name may still be)
+    assert t not in ns._stuck_threads()
 
 
 if __name__ == "__main__":
