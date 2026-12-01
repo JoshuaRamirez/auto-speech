@@ -284,7 +284,6 @@ public static class ConfigCommands
             return CliDispatch.ExitInvalidInput;
         }
         SetNarrate(sid, true);
-        TryDelete(LegacyNarrateMarker());
         stdout.WriteLine($"narrate on — session {sid}");
         return CliDispatch.ExitOk;
     }
@@ -292,7 +291,6 @@ public static class ConfigCommands
     public static int NarrateOff(string? sid, TextWriter stdout)
     {
         if (sid is not null && ValidSessionId(sid)) SetNarrate(sid, false);
-        TryDelete(LegacyNarrateMarker());
         stdout.WriteLine($"narrate off — session {sid ?? "<none>"}");
         return CliDispatch.ExitOk;
     }
@@ -443,9 +441,6 @@ public static class ConfigCommands
             return CliDispatch.ExitFailure;
         }
     }
-
-    public static string LegacyNarrateMarker() =>
-        Path.Combine(Directory.GetCurrentDirectory(), ".claude", "narrate.enabled");
 
     public static string LaunchdTarget() => $"gui/{Client.Uid()}/{LaunchdLabel}";
 
