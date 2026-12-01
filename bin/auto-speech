@@ -1,40 +1,34 @@
-#!/usr/bin/env bash
-# auto-speech — unified command-line interface dispatcher trampoline.
-# Resolves the true project root across arbitrary symlinks, locates the
-# project virtual environment, and executes plugin/scripts/python/cli.py.
+#!/bin/bash
+# auto-speech: trampoline to the installed C# binary (one binary: daemon, mcp, CLI).
+# ~/.local/bin/auto-speech is a symlink to this file. Hooks call it, so it must add
+# near-zero latency: no subshells beyond one readlink, no environment work.
+#
+# Binary: $AUTO_SPEECH_BIN when set, else <project>/.build/auto-speech, where
+# setup/install_csharp.sh puts it.
 
-set -euo pipefail
+if [[ -n "${AUTO_SPEECH_BIN:-}" ]]; then
+    exec "$AUTO_SPEECH_BIN" "$@"
+fi
 
-# Resolve true script location across arbitrary symlink chains
-SOURCE="${BASH_SOURCE[0]}"
-HOPS=0
-MAX_HOPS=20
-while [ -L "$SOURCE" ]; do
-    if (( HOPS++ >= MAX_HOPS )); then
-        echo "error: auto-speech: exceeded maximum symlink depth of $MAX_HOPS ($SOURCE)" >&2
+# Resolve this file through any symlink chain (one readlink -f; macOS 12.3+).
+SELF="${BASH_SOURCE[0]}"
+if [[ -L "$SELF" ]]; then
+    SELF="$(/usr/bin/readlink -f "$SELF")" || {
+        echo "error: auto-speech: cannot resolve ${BASH_SOURCE[0]}" >&2
         exit 1
-    fi
-    DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
-    SOURCE="$(readlink "$SOURCE")"
-    [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
-done
-BIN_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
-PROJECT_ROOT="$(cd -P "$BIN_DIR/.." && pwd)"
+    }
+fi
+case "$SELF" in
+    */*) BIN_DIR="${SELF%/*}" ;;
+    *) BIN_DIR="." ;;
+esac
+EXE="$BIN_DIR/../.build/auto-speech"
 
-VENV_PYTHON="$PROJECT_ROOT/.venv/bin/python"
-
-if [[ ! -x "$VENV_PYTHON" ]]; then
-    echo "error: virtual environment python not found at $VENV_PYTHON" >&2
-    echo "       Run $PROJECT_ROOT/setup/install.sh to initialize the virtual environment." >&2
-    exit 1
+if [[ ! -x "$EXE" ]]; then
+    echo "error: auto-speech binary not found at $EXE" >&2
+    echo "       Run setup/install_csharp.sh --go from the auto-speech clone to build and install it," >&2
+    echo "       or set AUTO_SPEECH_BIN to a built binary." >&2
+    exit 127
 fi
 
-CLI_PY="$PROJECT_ROOT/plugin/scripts/python/cli.py"
-
-if [[ ! -f "$CLI_PY" ]]; then
-    echo "error: auto-speech CLI dispatcher not found at $CLI_PY" >&2
-    exit 1
-fi
-
-export PYTHONPATH="$PROJECT_ROOT/plugin/scripts/python${PYTHONPATH:+:$PYTHONPATH}"
-exec "$VENV_PYTHON" "$CLI_PY" "$@"
+exec "$EXE" "$@"

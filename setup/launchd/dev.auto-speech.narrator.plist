@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- auto-speech daemon LaunchAgent (template). setup/install_csharp.sh replaces
+     __AUTO_SPEECH_BIN__ with the installed binary and writes the result to
+     ~/Library/LaunchAgents/dev.auto-speech.narrator.plist. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>dev.auto-speech.narrator</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>__AUTO_SPEECH_BIN__</string>
+        <string>daemon</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>Nice</key>
+    <integer>0</integer>
+    <key>StandardOutPath</key>
+    <string>/tmp/auto-speech-narrator-daemon.out</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/auto-speech-narrator-daemon.out</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+</dict>
+</plist>

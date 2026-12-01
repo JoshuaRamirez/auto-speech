@@ -1,16 +1,6 @@
-#!/usr/bin/env bash
-# auto-speech — start the stdio MCP server (the `speak` tool).
-# Launched by the MCP client; stdout is the protocol channel.
-
-set -euo pipefail
-
-PLUGIN_SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PROJECT_ROOT="$(cd "$PLUGIN_SCRIPTS_DIR/../.." && pwd)"
-VENV="$PROJECT_ROOT/.venv"
-
-if [[ ! -d "$VENV" ]]; then
-    echo "error: venv missing at $VENV. Run $PROJECT_ROOT/setup/install.sh" >&2
-    exit 1
-fi
-
-exec "$VENV/bin/python" "$PLUGIN_SCRIPTS_DIR/python/mcp_server.py"
+#!/bin/bash
+# auto-speech: the stdio MCP server is the binary's `mcp` role. Kept as a one-line exec
+# because configs outside the repo (Antigravity's global mcp_config.json, setup/install-mcp.sh's
+# `claude mcp add`) name this path. stdout is the protocol channel.
+d="${BASH_SOURCE[0]%/*}"; [[ "$d" == "${BASH_SOURCE[0]}" ]] && d=.
+exec "$d/../../../bin/auto-speech" mcp "$@"

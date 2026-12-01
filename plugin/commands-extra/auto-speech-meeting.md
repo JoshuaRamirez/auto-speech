@@ -24,7 +24,7 @@ Run this Bash command, substituting `ARGUMENTS` with `$ARGUMENTS` (trimmed) or o
 ```
 PROJECT_ROOT="$(cat "$HOME/.config/auto-speech/root" 2>/dev/null || true)"
 [ -d "$PROJECT_ROOT" ] || { echo "auto-speech: project root not configured — run setup/install-plugin.sh from your clone" >&2; exit 1; }
-"$PROJECT_ROOT/bin/auto-speech" yield meeting ARGUMENTS
+"$PROJECT_ROOT/bin/auto-speech" sound-yield meeting ARGUMENTS
 ```
 
 ## Response
