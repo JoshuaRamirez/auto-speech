@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Text;
 using System.Text.Json.Nodes;
 
@@ -14,7 +14,7 @@ internal sealed class McpStdioClient : IDisposable
     readonly StringBuilder _stderr = new();
     int _nextId;
 
-    public McpStdioClient(DaemonHarness daemon)
+    public McpStdioClient(E2EDaemonHarness daemon)
     {
         var psi = E2E.StartInfo("mcp");
         daemon.ApplyEnvironment(psi);
@@ -140,7 +140,7 @@ public sealed class McpStdioRoundtripTests
     [Fact]
     public async Task InitializeListAndCallEveryTool()
     {
-        using var daemon = new DaemonHarness();
+        using var daemon = new E2EDaemonHarness();
         using var mcp = new McpStdioClient(daemon);
 
         var init = Result(await mcp.Request("initialize", new JsonObject

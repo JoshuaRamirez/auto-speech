@@ -204,7 +204,7 @@ internal static class E2E
 }
 
 /// <summary>A private `auto-speech daemon`: its own runtime and home folders, killed and deleted on Dispose.</summary>
-internal sealed class DaemonHarness : IDisposable
+internal sealed class E2EDaemonHarness : IDisposable
 {
     readonly Process _process;
     readonly StringBuilder _stderr = new();
@@ -216,7 +216,7 @@ internal sealed class DaemonHarness : IDisposable
     public string LinesFile => Path.Combine(TmpRoot, Wire.StateDirName, Wire.LinesName);
     public string MissedFile => Path.Combine(TmpRoot, Wire.StateDirName, Wire.MissedName);
 
-    public DaemonHarness(bool nullSink = true)
+    public E2EDaemonHarness(bool nullSink = true)
     {
         TmpRoot = E2E.NewTempDir("ase2e-");
         HomeDir = E2E.NewTempDir("aseh-");
@@ -348,7 +348,7 @@ public sealed class QueueConcurrencyE2ETests
     [Fact]
     public async Task ConcurrentDirectSpeakersAllFinishInArrivalOrderWithoutPreemption()
     {
-        using var d = new DaemonHarness();
+        using var d = new E2EDaemonHarness();
         const int callers = 4;
         const int linesPerCaller = 3;
         var sent = new List<string>[callers];
@@ -405,7 +405,7 @@ public sealed class QueueConcurrencyE2ETests
     [Fact]
     public void SessionPromptPurgesOnlyThatSessionsAutoplayAndNarration()
     {
-        using var d = new DaemonHarness();
+        using var d = new E2EDaemonHarness();
         var b1 = E2E.NewLineId("b1");
         var a1 = E2E.NewLineId("a1");
         var a2 = E2E.NewLineId("a2");
@@ -456,7 +456,7 @@ public sealed class QueueConcurrencyE2ETests
     [Fact]
     public void InterruptMidLineRecordsCutShortHeardAndMissed()
     {
-        using var d = new DaemonHarness();
+        using var d = new E2EDaemonHarness();
         var id = E2E.NewLineId("cut");
         d.SpeakQueued(LongText, Wire.DirectSpeak, "S", id);
 
@@ -491,7 +491,7 @@ public sealed class QueueConcurrencyE2ETests
     }
 
     [Fact]
-    public void UninterruptedLineIsHeardToTheEnd() => NoEarlyCutoff.Check(new DaemonHarness());
+    public void UninterruptedLineIsHeardToTheEnd() => NoEarlyCutoff.Check(new E2EDaemonHarness());
 }
 
 /// <summary>The no-early-cutoff check, shared by the null-sink test and the live-audio test.</summary>
@@ -499,7 +499,7 @@ internal static class NoEarlyCutoff
 {
     const string Text = "This line is played from start to finish, and every bit of it should be heard.";
 
-    public static void Check(DaemonHarness harness)
+    public static void Check(E2EDaemonHarness harness)
     {
         using var d = harness;
         var id = E2E.NewLineId("full");
@@ -536,6 +536,6 @@ public sealed class QueueLiveAudioTests
             Console.WriteLine($"Skipped: set {Wire.LiveAudioEnv}=1 to play through the real speaker.");
             return;
         }
-        NoEarlyCutoff.Check(new DaemonHarness(nullSink: false));
+        NoEarlyCutoff.Check(new E2EDaemonHarness(nullSink: false));
     }
 }

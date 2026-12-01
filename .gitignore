@@ -42,4 +42,5 @@ plugins/**/.remember/
 **/bin/Debug/
 **/bin/Release/
 **/obj/
+artifacts/
 .build/

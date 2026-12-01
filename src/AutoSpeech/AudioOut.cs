@@ -1,0 +1,569 @@
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text.Json.Nodes;
+
+namespace AutoSpeech;
+
+/// <summary>
+/// The daemon's one persistent audio output: an AudioToolbox output AudioQueue (mono, 16-bit signed LPCM at
+/// <see cref="Wav.SampleRate"/>) that stays running across clips and plays silence when no clip is loaded,
+/// so a Bluetooth headset never clips the start or end of a line. Callbacks run on AudioQueue's own thread;
+/// all shared state is guarded by <see cref="Gate"/>. Positions count samples of the current clip that sat in
+/// buffers the queue has handed back (played out).
+/// </summary>
+public static unsafe class AudioOut
+{
+    const string AudioToolbox = "/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox";
+    const string CoreAudio = "/System/Library/Frameworks/CoreAudio.framework/CoreAudio";
+    const string CoreFoundation = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
+
+    const int BufferCount = 5;
+    const int BufferMs = 40;
+    const int BufferSamples = Wav.SampleRate * BufferMs / 1000;
+    const int FadeSamples = Wav.SampleRate * 8 / 1000;
+    const int WakeSilenceSamples = Wav.SampleRate * 250 / 1000;
+
+    static readonly Lock Gate = new();
+
+    // Queue.
+    static nint queue;
+    static bool running;
+    static bool closing;
+    static readonly nint[] buffers = new nint[BufferCount];
+    static readonly long[] bufferGen = new long[BufferCount];
+    static readonly int[] bufferEnd = new int[BufferCount];
+    static readonly bool[] bufferLast = new bool[BufferCount];
+    static bool wakePending = true;
+
+    // Current clip.
+    static short[]? clip;
+    static Action<long>? onFinished;
+    static long gen;
+    static int readPos;
+    static int playedPos;
+    static bool lastQueued;
+    static bool paused;
+    static int leadSilence;
+    static int fadeIn;
+    static short[]? tail;
+    static int tailPos;
+
+    // Telemetry.
+    static long underruns;
+    static long callbacks;
+    static long lastCallbackTicks;
+    static double maxCallbackGapMs;
+    static long startTicks;
+    static double startupMs;
+    static long lastActiveTicks = Stopwatch.GetTimestamp();
+
+    /// <summary>Number of AudioQueue callbacks since the process started (test hook).</summary>
+    internal static int CallbackCount;
+
+    public static bool Paused { get { lock (Gate) return clip != null && paused; } }
+
+    public static bool ClipActive { get { lock (Gate) return clip != null; } }
+
+    public static long PositionMs { get { lock (Gate) return clip == null ? 0 : SamplesToMs(playedPos); } }
+
+    public static long DurationMs { get { lock (Gate) return clip == null ? 0 : SamplesToMs(clip.Length); } }
+
+    /// <summary>Create and start the queue if it is not open. Throws InvalidOperationException on failure.</summary>
+    public static void Open()
+    {
+        lock (Gate)
+        {
+            if (queue != 0)
+                return;
+
+            var format = new AudioStreamBasicDescription
+            {
+                SampleRate = Wav.SampleRate,
+                FormatId = 0x6C70636D, // 'lpcm'
+                FormatFlags = 4 | 8,   // signed integer | packed
+                BytesPerPacket = 2,
+                FramesPerPacket = 1,
+                BytesPerFrame = 2,
+                ChannelsPerFrame = 1,
+                BitsPerChannel = 16,
+            };
+            nint q;
+            int status = AudioQueueNewOutput(&format, &OnBuffer, null, 0, 0, 0, &q);
+            if (status != 0)
+                Fail("AudioQueueNewOutput", status);
+
+            for (int i = 0; i < BufferCount; i++)
+            {
+                nint buffer;
+                status = AudioQueueAllocateBuffer(q, BufferSamples * 2, &buffer);
+                if (status != 0)
+                {
+                    AudioQueueDispose(q, 1);
+                    Fail("AudioQueueAllocateBuffer", status);
+                }
+                buffers[i] = buffer;
+            }
+
+            queue = q;
+            closing = false;
+            if (wakePending && clip != null)
+            {
+                leadSilence = WakeSilenceSamples;
+                wakePending = false;
+            }
+            for (int i = 0; i < BufferCount; i++)
+            {
+                Fill(i);
+                status = AudioQueueEnqueueBuffer(q, buffers[i], 0, null);
+                if (status != 0)
+                {
+                    queue = 0;
+                    AudioQueueDispose(q, 1);
+                    Fail("AudioQueueEnqueueBuffer", status);
+                }
+            }
+
+            lastCallbackTicks = 0;
+            startTicks = Stopwatch.GetTimestamp();
+            status = AudioQueueStart(q, null);
+            if (status != 0)
+            {
+                queue = 0;
+                AudioQueueDispose(q, 1);
+                Fail("AudioQueueStart", status);
+            }
+            running = true;
+            lastActiveTicks = Stopwatch.GetTimestamp();
+        }
+    }
+
+    /// <summary>Load a new clip from sample 0 (replacing any current one without calling its callback).
+    /// onFinished(heardMs) runs once on a ThreadPool thread after the clip's last sample has played.</summary>
+    public static void Play(short[] pcm, Action<long> onFinished)
+    {
+        ArgumentNullException.ThrowIfNull(pcm);
+        ArgumentNullException.ThrowIfNull(onFinished);
+        bool needOpen;
+        lock (Gate)
+        {
+            StartTail();
+            clip = pcm;
+            AudioOut.onFinished = onFinished;
+            gen++;
+            readPos = 0;
+            playedPos = 0;
+            lastQueued = false;
+            paused = false;
+            fadeIn = 0;
+            leadSilence = 0;
+            lastActiveTicks = Stopwatch.GetTimestamp();
+            needOpen = queue == 0;
+            if (!needOpen && wakePending)
+                wakePending = false;
+        }
+        if (needOpen)
+            Open();
+    }
+
+    /// <summary>Drop the current clip now (with a short fade-out) and return the heard milliseconds.
+    /// The clip's callback is not called. Returns 0 if no clip is loaded.</summary>
+    public static long StopClip()
+    {
+        lock (Gate)
+        {
+            if (clip == null)
+                return 0;
+            long heard = SamplesToMs(playedPos);
+            StartTail();
+            ClearClip();
+            return heard;
+        }
+    }
+
+    /// <summary>Pause the current clip: the queue keeps running on silence and the position holds.</summary>
+    public static void Pause()
+    {
+        lock (Gate)
+        {
+            if (clip == null || paused)
+                return;
+            readPos += StartTail();
+            paused = true;
+        }
+    }
+
+    public static void Resume()
+    {
+        lock (Gate)
+        {
+            if (clip == null || !paused)
+                return;
+            paused = false;
+            fadeIn = FadeSamples;
+            lastActiveTicks = Stopwatch.GetTimestamp();
+        }
+    }
+
+    /// <summary>Move within the current clip (clamped). Relative seeks start from the played position.</summary>
+    public static void Seek(double seconds, bool relative)
+    {
+        lock (Gate)
+        {
+            if (clip == null)
+                return;
+            double baseSamples = relative ? playedPos : 0;
+            double target = baseSamples + seconds * Wav.SampleRate;
+            int to = (int)Math.Clamp(target, 0, clip.Length);
+            MoveTo(to);
+        }
+    }
+
+    /// <summary>Jump to the end of the current clip; its onFinished fires once the queue has played out.</summary>
+    public static void SeekEnd()
+    {
+        lock (Gate)
+        {
+            if (clip == null)
+                return;
+            MoveTo(clip.Length);
+        }
+    }
+
+    public static void Restart() => Seek(0, false);
+
+    /// <summary>Stop and dispose the queue when no clip has been active for <paramref name="idle"/>.
+    /// The next clip after a close gets 250 ms of leading silence so a waking Bluetooth link keeps its first word.</summary>
+    public static void CloseIfIdle(TimeSpan idle)
+    {
+        nint q;
+        lock (Gate)
+        {
+            if (queue == 0 || clip != null || Stopwatch.GetElapsedTime(lastActiveTicks) < idle)
+                return;
+            q = queue;
+            closing = true;
+        }
+
+        // Outside the lock: a synchronous stop waits for the callback thread, which takes the lock.
+        int status = AudioQueueStop(q, 1);
+        if (status != 0)
+            Daemon.Log($"audio: AudioQueueStop failed OSStatus {status}");
+        status = AudioQueueDispose(q, 1);
+        if (status != 0)
+            Daemon.Log($"audio: AudioQueueDispose failed OSStatus {status}");
+
+        lock (Gate)
+        {
+            queue = 0;
+            running = false;
+            closing = false;
+            wakePending = true;
+            tail = null;
+            Array.Clear(buffers);
+        }
+        Daemon.Log($"audio: output closed after {idle.TotalSeconds:0} s idle");
+    }
+
+    public static JsonObject Telemetry()
+    {
+        string? device = DefaultDeviceName();
+        lock (Gate)
+        {
+            return new JsonObject
+            {
+                ["open"] = queue != 0,
+                ["running"] = running,
+                ["buffers"] = BufferCount,
+                ["buffer_ms"] = BufferMs,
+                ["sample_rate"] = Wav.SampleRate,
+                ["underruns"] = underruns,
+                ["callbacks"] = callbacks,
+                ["max_callback_gap_ms"] = Math.Round(maxCallbackGapMs, 1),
+                ["startup_ms"] = Math.Round(startupMs, 1),
+                ["clip_active"] = clip != null,
+                ["paused"] = clip != null && paused,
+                ["position_ms"] = clip == null ? 0 : SamplesToMs(playedPos),
+                ["duration_ms"] = clip == null ? 0 : SamplesToMs(clip.Length),
+                ["idle_seconds"] = clip != null ? 0 : Math.Round(Stopwatch.GetElapsedTime(lastActiveTicks).TotalSeconds, 1),
+                ["default_device"] = device,
+            };
+        }
+    }
+
+    // ---- callback side (AudioQueue thread) ----
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void OnBuffer(void* user, nint aq, AudioQueueBuffer* buffer)
+    {
+        try
+        {
+            Action<long>? finished = null;
+            long heard = 0;
+            lock (Gate)
+            {
+                if (closing || aq != queue)
+                    return;
+                Interlocked.Increment(ref CallbackCount);
+                callbacks++;
+                long now = Stopwatch.GetTimestamp();
+                double gapMs = 0;
+                if (lastCallbackTicks == 0)
+                {
+                    startupMs = Stopwatch.GetElapsedTime(startTicks, now).TotalMilliseconds;
+                }
+                else
+                {
+                    gapMs = Stopwatch.GetElapsedTime(lastCallbackTicks, now).TotalMilliseconds;
+                    if (gapMs > maxCallbackGapMs)
+                        maxCallbackGapMs = gapMs;
+                }
+                lastCallbackTicks = now;
+
+                int index = Array.IndexOf(buffers, (nint)buffer);
+                if (index < 0)
+                    return;
+
+                // The buffer just came back: everything in it has played.
+                if (clip != null && bufferGen[index] == gen)
+                {
+                    playedPos = bufferEnd[index];
+                    if (bufferLast[index])
+                    {
+                        finished = onFinished;
+                        heard = SamplesToMs(playedPos);
+                        ClearClip();
+                    }
+                    else if (!paused && gapMs > BufferCount * BufferMs)
+                    {
+                        underruns++; // the whole queue ran dry mid-clip
+                    }
+                }
+
+                Fill(index);
+                AudioQueueEnqueueBuffer(aq, (nint)buffer, 0, null);
+            }
+            if (finished != null)
+                ThreadPool.UnsafeQueueUserWorkItem(static s => s.cb(s.heard), (cb: finished, heard), preferLocal: false);
+        }
+        catch (Exception e)
+        {
+            try { Daemon.Log($"audio: callback failed: {e.Message}"); } catch { }
+        }
+    }
+
+    /// <summary>Write the next 40 ms into buffer <paramref name="index"/> and tag it. Caller holds the lock.</summary>
+    static void Fill(int index)
+    {
+        var buffer = (AudioQueueBuffer*)buffers[index];
+        var dst = (short*)buffer->AudioData;
+        int i = 0;
+
+        while (tail != null && i < BufferSamples)
+        {
+            dst[i++] = tail[tailPos++];
+            if (tailPos >= tail.Length)
+                tail = null;
+        }
+
+        bool last = false;
+        if (clip != null && !paused)
+        {
+            while (leadSilence > 0 && i < BufferSamples)
+            {
+                dst[i++] = 0;
+                leadSilence--;
+            }
+            int n = Math.Min(BufferSamples - i, clip.Length - readPos);
+            if (n > 0)
+            {
+                for (int k = 0; k < n; k++)
+                {
+                    int s = clip[readPos + k];
+                    if (fadeIn > 0)
+                    {
+                        s = s * (FadeSamples - fadeIn) / FadeSamples;
+                        fadeIn--;
+                    }
+                    dst[i + k] = (short)s;
+                }
+                readPos += n;
+                i += n;
+            }
+            if (readPos >= clip.Length && !lastQueued)
+            {
+                lastQueued = true;
+                last = true;
+            }
+        }
+
+        if (i < BufferSamples)
+            new Span<short>(dst + i, BufferSamples - i).Clear();
+        buffer->AudioDataByteSize = BufferSamples * 2;
+        bufferGen[index] = gen;
+        bufferEnd[index] = readPos;
+        bufferLast[index] = last;
+    }
+
+    // ---- helpers (caller holds the lock) ----
+
+    /// <summary>Queue an 8 ms fade-out of what would have played next, so cutting the clip does not click.</summary>
+    static int StartTail()
+    {
+        if (clip == null || paused || leadSilence > 0 || readPos >= clip.Length)
+            return 0;
+        int n = Math.Min(FadeSamples, clip.Length - readPos);
+        var t = new short[n];
+        for (int k = 0; k < n; k++)
+            t[k] = (short)(clip[readPos + k] * (n - k) / (n + 1));
+        tail = t;
+        tailPos = 0;
+        return n;
+    }
+
+    static void MoveTo(int to)
+    {
+        StartTail();
+        gen++;
+        readPos = to;
+        playedPos = to;
+        lastQueued = false;
+        leadSilence = 0;
+        fadeIn = FadeSamples;
+        lastActiveTicks = Stopwatch.GetTimestamp();
+    }
+
+    static void ClearClip()
+    {
+        clip = null;
+        onFinished = null;
+        gen++;
+        readPos = 0;
+        playedPos = 0;
+        lastQueued = false;
+        paused = false;
+        leadSilence = 0;
+        fadeIn = 0;
+        lastActiveTicks = Stopwatch.GetTimestamp();
+    }
+
+    static long SamplesToMs(long samples) => samples * 1000 / Wav.SampleRate;
+
+    static void Fail(string call, int status)
+    {
+        string message = $"audio: {call} failed OSStatus {status}";
+        Daemon.Log(message);
+        throw new InvalidOperationException(message);
+    }
+
+    /// <summary>Name of the default output device, or null when CoreAudio cannot say.</summary>
+    static string? DefaultDeviceName()
+    {
+        try
+        {
+            var address = new AudioObjectPropertyAddress { Selector = 0x644F7574, Scope = 0x676C6F62, Element = 0 }; // 'dOut', 'glob'
+            uint device = 0;
+            uint size = sizeof(uint);
+            if (AudioObjectGetPropertyData(1, &address, 0, null, &size, &device) != 0 || device == 0)
+                return null;
+
+            address.Selector = 0x6C6E616D; // 'lnam'
+            nint name = 0;
+            size = (uint)sizeof(nint);
+            if (AudioObjectGetPropertyData(device, &address, 0, null, &size, &name) != 0 || name == 0)
+                return null;
+            try
+            {
+                nint length = CFStringGetLength(name);
+                var chars = new char[length];
+                fixed (char* p = chars)
+                    CFStringGetCharacters(name, new CFRange { Location = 0, Length = length }, p);
+                return new string(chars);
+            }
+            finally
+            {
+                CFRelease(name);
+            }
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    // ---- native ----
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct AudioStreamBasicDescription
+    {
+        public double SampleRate;
+        public uint FormatId;
+        public uint FormatFlags;
+        public uint BytesPerPacket;
+        public uint FramesPerPacket;
+        public uint BytesPerFrame;
+        public uint ChannelsPerFrame;
+        public uint BitsPerChannel;
+        public uint Reserved;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct AudioQueueBuffer
+    {
+        public uint AudioDataBytesCapacity;
+        public void* AudioData;
+        public uint AudioDataByteSize;
+        public void* UserData;
+        public uint PacketDescriptionCapacity;
+        public void* PacketDescriptions;
+        public uint PacketDescriptionCount;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct AudioObjectPropertyAddress
+    {
+        public uint Selector;
+        public uint Scope;
+        public uint Element;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct CFRange
+    {
+        public nint Location;
+        public nint Length;
+    }
+
+    [DllImport(AudioToolbox)]
+    static extern int AudioQueueNewOutput(AudioStreamBasicDescription* format,
+        delegate* unmanaged[Cdecl]<void*, nint, AudioQueueBuffer*, void> callback, void* userData,
+        nint runLoop, nint runLoopMode, uint flags, nint* outQueue);
+
+    [DllImport(AudioToolbox)]
+    static extern int AudioQueueAllocateBuffer(nint queue, uint byteSize, nint* outBuffer);
+
+    [DllImport(AudioToolbox)]
+    static extern int AudioQueueEnqueueBuffer(nint queue, nint buffer, uint packetDescCount, void* packetDescs);
+
+    [DllImport(AudioToolbox)]
+    static extern int AudioQueueStart(nint queue, void* startTime);
+
+    [DllImport(AudioToolbox)]
+    static extern int AudioQueueStop(nint queue, byte immediate);
+
+    [DllImport(AudioToolbox)]
+    static extern int AudioQueueDispose(nint queue, byte immediate);
+
+    [DllImport(CoreAudio)]
+    static extern int AudioObjectGetPropertyData(uint objectId, AudioObjectPropertyAddress* address,
+        uint qualifierSize, void* qualifier, uint* ioSize, void* data);
+
+    [DllImport(CoreFoundation)]
+    static extern nint CFStringGetLength(nint str);
+
+    [DllImport(CoreFoundation)]
+    static extern void CFStringGetCharacters(nint str, CFRange range, char* buffer);
+
+    [DllImport(CoreFoundation)]
+    static extern void CFRelease(nint obj);
+}

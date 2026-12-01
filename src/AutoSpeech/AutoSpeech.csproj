@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>auto-speech</AssemblyName>
+    <RootNamespace>AutoSpeech</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <!-- NativeAOT only when publishing (dotnet publish -p:PublishAot=true): the ILCompiler package
+         restore otherwise stops the Roslyn workspace from loading. -->
+    <RuntimeIdentifier>osx-arm64</RuntimeIdentifier>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Resources\mcp-tools.json" LogicalName="mcp-tools.json" />
+    <InternalsVisibleTo Include="AutoSpeech.Tests" />
+  </ItemGroup>
+</Project>
