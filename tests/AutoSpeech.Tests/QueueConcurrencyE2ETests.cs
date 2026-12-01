@@ -14,7 +14,6 @@ internal static class Wire
     public const string Ping = "ping";
     public const string Speak = "speak";
     public const string Interrupt = "interrupt";
-    public const string SessionPrompt = "session_prompt";
     public const string Queue = "queue";
     public const string Status = "status";
 
@@ -92,7 +91,10 @@ internal static class Wire
 
     public static JsonObject InterruptRequest() => new() { [Action] = Interrupt, [Source] = "test" };
 
-    public static JsonObject SessionPromptRequest(string sessionId) => new() { [Action] = SessionPrompt, [SessionId] = sessionId };
+    /// <summary>A stop scoped to one session (what a session's own stop or prompt sends): it stops that
+    /// session's playing line and purges that session's queued lines, and nothing else.</summary>
+    public static JsonObject SessionInterruptRequest(string sessionId) =>
+        new() { [Action] = Interrupt, [SessionId] = sessionId, [Source] = "test" };
 
     public static JsonObject QueueRequest() => new() { [Action] = Queue };
 
@@ -403,7 +405,7 @@ public sealed class QueueConcurrencyE2ETests
     }
 
     [Fact]
-    public void SessionPromptPurgesOnlyThatSessionsAutoplayAndNarration()
+    public void SessionInterruptNeverTouchesAnotherSession()
     {
         using var d = new E2EDaemonHarness();
         var b1 = E2E.NewLineId("b1");
@@ -423,16 +425,17 @@ public sealed class QueueConcurrencyE2ETests
         d.SpeakQueued($"Session A, direct. {ShortText}", Wire.DirectSpeak, "A", a3);
 
         Assert.Equal(Wire.PlayingState, Files.Str(d.Status(b1), Wire.State));
-        d.Must(Wire.SessionPromptRequest("A"));
+        d.Must(Wire.SessionInterruptRequest("A"));
 
         var queue = d.Queue();
         var ids = d.QueuedIds(queue);
         Assert.DoesNotContain(a1, ids);
         Assert.DoesNotContain(a2, ids);
+        Assert.DoesNotContain(a3, ids);
         Assert.Contains(b1, ids);
         Assert.Equal(b1, Files.Str(queue[Wire.Playing], Wire.LineId));
 
-        foreach (var id in new[] { b1, b2, b3, a3 })
+        foreach (var id in new[] { b1, b2, b3 })
         {
             var st = d.WaitSettled(id);
             Assert.Equal(Wire.Done, Files.Str(st, Wire.State));
@@ -443,7 +446,7 @@ public sealed class QueueConcurrencyE2ETests
             Assert.True((Files.Num(rec, Wire.Retries) ?? 0) == 0, $"{id} was interrupted and requeued: {rec!.ToJsonString()}");
         }
 
-        foreach (var id in new[] { a1, a2 })
+        foreach (var id in new[] { a1, a2, a3 })
         {
             var st = d.Status(id);
             Assert.NotEqual(Wire.Done, Files.Str(st, Wire.State));
