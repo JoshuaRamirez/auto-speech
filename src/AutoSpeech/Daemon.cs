@@ -23,6 +23,9 @@ public static partial class Daemon
     static double _lastConfigCheck;
     static QueueConfig _config = QueueConfig.Load();
     static readonly Dictionary<string, short[]> Pcm = [];
+    static string? _lastGroup;
+    static double _lastFinishedAt;
+    const double BreathSeconds = 0.35;
 
     public static void Log(string line) => Files.AppendLog(Paths.DaemonLog, line);
 
@@ -202,6 +205,16 @@ public static partial class Daemon
                 return Interrupt(Files.Str(req, "session_id"), Files.Str(req, "source"));
             case "session_prompt":
                 return SessionPrompt(Files.Str(req, "session_id"));
+            case "replay":
+                {
+                    var ordinal = (int)(Files.Num(req, "ordinal") ?? 1);
+                    var copy = new JsonObject { ["action"] = "play_history", ["line_id"] = ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture) };
+                    var r = PlayHistory(copy);
+                    r["action"] = "replay";
+                    return r;
+                }
+            case "missed_clear":
+                return Ok(action, new JsonObject { ["cleared"] = Missed.Clear() });
             case "stop":
                 {
                     var n = Queue.Count;
@@ -373,7 +386,9 @@ public static partial class Daemon
         return Ok("missed_play", new JsonObject { ["queued"] = ids.Count, ["line_ids"] = ids });
     }
 
-    /// <summary>A prompt in one session stops that session's speech only. Without a session it stops the line playing.</summary>
+    /// <summary>With a session: stops that session's speech only, never another's. Without one (his `auto-speech
+    /// stop`): the line playing is cut and every waiting line is set aside on the missed list, so nothing he did not
+    /// hear is lost and nothing stalls; `missed play` brings them back.</summary>
     static JsonObject Interrupt(string? sessionId, string? source)
     {
         var stopped = false;
@@ -383,7 +398,19 @@ public static partial class Daemon
             stopped = true;
         }
         var purged = 0;
-        if (sessionId is not null)
+        var setAside = 0;
+        if (sessionId is null)
+        {
+            foreach (var l in Queue.ToList())
+            {
+                Queue.Remove(l);
+                if (l.WavPath is not null) { Ledger.Dropped(l.LineId, "stopped"); continue; }
+                var mid = Missed.Put(l, Missed.MissedStatus, "stopped");
+                Ledger.Dropped(l.LineId, "stopped", 0, mid);
+                setAside++;
+            }
+        }
+        else
         {
             foreach (var l in Queue.Where(l => l.SessionId == sessionId).ToList())
             {
@@ -393,23 +420,24 @@ public static partial class Daemon
                 purged++;
             }
         }
-        Log($"interrupt session={sessionId ?? "-"} source={source ?? "-"} stopped={stopped} purged={purged}");
-        return Ok("interrupt", new JsonObject { ["stopped"] = stopped, ["purged"] = purged });
+        Log($"interrupt session={sessionId ?? "-"} source={source ?? "-"} stopped={stopped} purged={purged} set_aside={setAside}");
+        return Ok("interrupt", new JsonObject { ["stopped"] = stopped, ["purged"] = purged, ["set_aside"] = setAside });
     }
 
-    /// <summary>He typed a new prompt in one session: that session's turn autoplay (P3) and tool narration (P4)
-    /// are out of date, so they go; its direct speech (P1/P2) stays, and no other session's line is touched.</summary>
+    /// <summary>He typed a new prompt in one session: that session's tool narration (P4) is out of date, so it
+    /// goes. Its spoken replies (P3, how the Desk says a turn) and direct speech (P1/P2) are kept and play in
+    /// turn, and no other session's line is touched (the 2026-12-01 queuing fix: lines queue, never interrupt).</summary>
     static JsonObject SessionPrompt(string? sessionId)
     {
         if (string.IsNullOrWhiteSpace(sessionId)) return Error("session_prompt", "session_id is required");
         var stopped = false;
-        if (_current is not null && _current.SessionId == sessionId && _current.Priority >= 3)
+        if (_current is not null && _current.SessionId == sessionId && _current.Priority >= 4)
         {
             StopCurrent("superseded by a new prompt", false);
             stopped = true;
         }
         var purged = 0;
-        foreach (var l in Queue.Where(l => l.SessionId == sessionId && l.Priority >= 3).ToList())
+        foreach (var l in Queue.Where(l => l.SessionId == sessionId && l.Priority >= 4).ToList())
         {
             Ledger.Dropped(l.LineId, "superseded by a new prompt");
             if (!string.IsNullOrEmpty(l.MissedId)) Missed.Remove(l.MissedId);
@@ -476,6 +504,7 @@ public static partial class Daemon
     {
         if (!ReferenceEquals(line, _current)) return;
         _current = null;
+        _lastFinishedAt = Files.Now();
         Ledger.Done(line.LineId, heard);
         if (!string.IsNullOrEmpty(line.MissedId)) Missed.Remove(line.MissedId);
         if (line.WavPath is null && Pcm.TryGetValue(line.LineId, out var pcm)) History.ExportLater(line, pcm, heard, cutShort: false);
@@ -510,9 +539,11 @@ public static partial class Daemon
                 Log($"stale {l.LineId} after {now - l.QueuedAt:0} s, set aside as missed {mid}");
             }
         }
-        var ordered = Queue.OrderBy(l => l.Priority).ThenBy(l => l.Seq).ToList();
+        var ordered = PlayOrder();
         foreach (var l in ordered.Take(2)) StartRender(l);
         if (_current is not null || _paused || ordered.Count == 0) return;
+        // A short breath between lines; the open stream already carries the last syllable to the headset.
+        if (now - _lastFinishedAt < BreathSeconds) return;
 
         var head = ordered[0];
         if (head.Hold && head.Priority > 1)
@@ -559,12 +590,26 @@ public static partial class Daemon
         var pcm = head.Render.Result;
         Pcm[head.LineId] = pcm;
         _current = head;
+        _lastGroup = ReplyGroup(head);
         Ledger.Playing(head.LineId, (long)(Wav.Seconds(pcm.Length) * 1000));
         var line = head;
         AudioOut.Play(pcm, heard => Inbox.Writer.TryWrite(new Msg("finished", Line: line, Heard: heard)));
         Log($"playing {head.LineId} p{head.Priority} {Wav.Seconds(pcm.Length):0.0}s session={head.SessionId ?? "-"}");
-        foreach (var l in Queue.OrderBy(l => l.Priority).ThenBy(l => l.Seq).Take(1)) StartRender(l);
+        foreach (var l in PlayOrder().Take(1)) StartRender(l);
     }
+
+    /// <summary>The order lines play in: a P1 barge-in first; then the rest of the reply now being said (its
+    /// clips turn-x, turn-x-c2, … from the same session), so no other line lands in the middle of a reply; then
+    /// by priority, first in first out.</summary>
+    static List<Line> PlayOrder() =>
+        Queue.OrderBy(l => l.Priority == 1 ? 0 : _lastGroup is not null && ReplyGroup(l) == _lastGroup ? 1 : 2)
+            .ThenBy(l => l.Priority)
+            .ThenBy(l => l.Seq)
+            .ToList();
+
+    /// <summary>A reply's clips share a group: the session plus the line id without its "-cN" suffix.</summary>
+    public static string ReplyGroup(Line line) =>
+        (line.SessionId ?? "") + "|" + System.Text.RegularExpressions.Regex.Replace(line.LineId, @"-c\d+$", "");
 
     static List<string> SafeWhoHolds()
     {
@@ -606,7 +651,7 @@ public static partial class Daemon
     static JsonArray QueueJson()
     {
         var arr = new JsonArray();
-        foreach (var l in Queue.OrderBy(l => l.Priority).ThenBy(l => l.Seq))
+        foreach (var l in PlayOrder())
             arr.Add((JsonNode)new JsonObject
             {
                 ["line_id"] = l.LineId,
@@ -622,7 +667,7 @@ public static partial class Daemon
     static JsonObject Status()
     {
         var playing = PlayingJson();
-        var head = Queue.OrderBy(l => l.Priority).ThenBy(l => l.Seq).FirstOrDefault();
+        var head = PlayOrder().FirstOrDefault();
         return Ok("status", new JsonObject
         {
             ["pid"] = Environment.ProcessId,

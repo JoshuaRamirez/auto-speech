@@ -171,6 +171,42 @@ public sealed class DaemonTests : IClassFixture<DaemonHarness>
     }
 
     [Fact]
+    public void A_replys_next_clip_plays_before_a_P2_line_that_arrived_first()
+    {
+        var reply = Id("turn");
+        var clip2 = reply + "-c2";
+        var other = Id("other");
+        d.Speak(Long, priority: 3, session: "sess-reply", lineId: reply);
+        d.WaitPlaying(reply, minPositionMs: 200);
+        d.Speak(Short, priority: 2, session: "sess-other", lineId: other);
+        d.Speak(Short, priority: 3, session: "sess-reply", lineId: clip2);
+
+        d.WaitFor(() => d.LedgerState(other) == "done", 40, $"{other} done");
+        var c2 = d.Ledger(clip2)!;
+        Assert.Equal("done", (string?)c2["state"]);
+        Assert.True((double)c2["done_at"]! <= (double)d.Ledger(other)!["playing_at"]!,
+            "the reply's second clip should play before a P2 line from another session lands in the middle of it");
+    }
+
+    [Fact]
+    public void Session_prompt_drops_only_that_sessions_narration_and_keeps_its_reply()
+    {
+        var playing = Id("b");
+        var reply = Id("a-reply");
+        var narration = Id("a-narr");
+        d.Speak(Long, priority: 3, session: "sess-b", lineId: playing);
+        d.WaitPlaying(playing, minPositionMs: 200);
+        d.Speak(Short, priority: 3, session: "sess-a", lineId: reply);
+        d.Speak(Short, priority: 4, session: "sess-a", lineId: narration);
+
+        var r = d.Send(new JsonObject { ["action"] = "session_prompt", ["session_id"] = "sess-a" });
+        Assert.Equal(1, (int)r["purged"]!);
+        Assert.Equal("dropped", d.LedgerState(narration));
+        d.WaitFor(() => d.LedgerState(reply) == "done", 40, $"{reply} done");
+        Assert.False((bool)d.Ledger(playing)!["cut_short"]!);
+    }
+
+    [Fact]
     public void P1_preempts_a_playing_P3_line_which_is_requeued_and_later_finishes()
     {
         var low = Id("p3");
