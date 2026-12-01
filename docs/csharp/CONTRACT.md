@@ -48,10 +48,14 @@ Every reply has `"status": "ok" | "queued" | "error"`, `"action"`, and on error 
 | `interrupt` | `session_id?`, `source?` | stops the playing line **only if it is that session's** (or no session given = stop current), purges that session's queued lines only |
 | `stop` | — | stops current, purges the whole queue (explicit user stop) |
 | `pause` / `resume` / `restart` | — | |
-| `seek` | `to`: `"+N"`, `"-N"`, `"N"`, `"end"` (seconds) | |
+| `seek` | `to`: `"+N"`, `"-N"`, `"N"`, `"end"` (seconds), **or** `mode`: `relative`\|`absolute`\|`end` + `seconds` | `{position_ms}` |
 | `skip` | — | ends the current line (marked cut short), next plays |
-| `status` | — | `{status:ok, pid, uptime_s, playing:{line_id,text,priority,session_id,position_ms,duration_ms,paused}, queue:[…], queue_depth, holding:{for:[…], since}, audio:{open, device, underruns, buffers}, replays_history:true}` |
-| `queue` | — | `{status:ok, lines:[{line_id, text, priority, session_id, queued_at, state}]}` |
+| `status` | `line_id?` (adds `line`: its ledger record) | `{status:ok, pid, uptime_s, playing:{line_id,text,priority,session_id,position_ms,duration_ms,paused}, queue:[…], queue_depth, holding:{for:[…], since}, audio:{open, device, underruns, buffers}, replays_history:true}` |
+| `queue` | — | `{status:ok, items:[{line_id, text, priority, session_id, queued_at, state}], lines:(same), playing:{…}\|null}` |
+| `resume` | — | `{playing, was_stopped, set_aside}` (set_aside = lines on the missed list) |
+| `missed_add` | `text`, `source?`, `at?`, `id?`, `line_id?`, `origin_file?`, `session_id?` | `{id}` |
+| `play_cache` | — | always `error`: the C# daemon keeps no source-hash cache |
+| `shutdown` | — | daemon exits (launchd restarts it) |
 | `missed_play` | — | queues every missed line (P2, hold=false), oldest first |
 | `reload` | — | re-reads config files |
 
