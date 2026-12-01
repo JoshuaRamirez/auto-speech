@@ -38,7 +38,8 @@ public static class History
     {
         var now = DateTime.Now;
         var id = Guid.NewGuid().ToString("N")[..8];
-        var stem = $"{now:yyyyMMdd-HHmmss-fff}-{id}";
+        // File names carry UTC time (as the Python wrote them) so they sort in spoken order; spoken_at stays local.
+        var stem = $"{now.ToUniversalTime():yyyyMMdd-HHmmss-fff}-{id}";
         Directory.CreateDirectory(Paths.HistoryDir);
         var wav = Path.Combine(Paths.HistoryDir, stem + ".wav");
         Wav.WriteMono(wav, pcm);
