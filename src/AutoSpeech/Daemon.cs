@@ -217,19 +217,45 @@ public static partial class Daemon
                 if (_current is not null) AudioOut.Pause();
                 return Ok(action, new JsonObject { ["playing"] = _current?.LineId });
             case "resume":
-                _paused = false;
-                if (_current is not null) AudioOut.Resume();
-                return Ok(action, new JsonObject { ["playing"] = _current?.LineId });
+                {
+                    var wasStopped = _paused;
+                    _paused = false;
+                    if (_current is not null) AudioOut.Resume();
+                    var setAside = Missed.Load().Count(l => Files.Str(l, "status") == Missed.MissedStatus);
+                    return Ok(action, new JsonObject { ["playing"] = _current?.LineId, ["was_stopped"] = wasStopped, ["set_aside"] = setAside });
+                }
             case "restart":
                 if (_current is null) return Error(action, "nothing is playing");
                 AudioOut.Restart();
                 return Ok(action);
             case "seek":
-                return Seek(Files.Str(req, "to") ?? Files.Str(req, "target") ?? "");
+                return Seek(SeekTarget(req));
             case "status":
-                return Status();
+                {
+                    var lineId = Files.Str(req, "line_id");
+                    var status = Status();
+                    if (!string.IsNullOrEmpty(lineId)) status["line"] = Ledger.Answer(lineId);
+                    return status;
+                }
             case "queue":
-                return Ok(action, new JsonObject { ["lines"] = QueueJson() });
+                {
+                    var items = QueueJson();
+                    return Ok(action, new JsonObject { ["items"] = items, ["lines"] = items.DeepClone(), ["playing"] = PlayingJson() });
+                }
+            case "missed_add":
+                {
+                    var text = Files.Str(req, "text") ?? "";
+                    if (string.IsNullOrWhiteSpace(text)) return Error(action, "text must be a non-empty string");
+                    var id = Missed.Add(text, Files.Str(req, "source"), Files.Num(req, "at"), Files.Str(req, "id"),
+                        Files.Str(req, "line_id"), Files.Str(req, "origin_file"), Files.Str(req, "session_id"));
+                    return Ok(action, new JsonObject { ["id"] = id });
+                }
+            case "play_cache":
+                return Error(action, "the C# daemon keeps no source-hash cache; speak the text instead");
+            case "shutdown":
+                Log("shutdown requested over the socket");
+                _ = Task.Run(async () => { await Task.Delay(200); Environment.Exit(0); });
+                return Ok(action, new JsonObject { ["pid"] = Environment.ProcessId });
             case "reload":
                 _config = QueueConfig.Load();
                 return Ok(action);
@@ -381,6 +407,33 @@ public static partial class Daemon
         Log($"{reason} {line.LineId} after {heard} ms");
     }
 
+    static JsonObject? PlayingJson() => _current is null ? null : new JsonObject
+    {
+        ["line_id"] = _current.LineId,
+        ["text"] = _current.Text,
+        ["priority"] = _current.Priority,
+        ["session_id"] = _current.SessionId,
+        ["position_ms"] = AudioOut.PositionMs,
+        ["duration_ms"] = AudioOut.DurationMs,
+        ["paused"] = AudioOut.Paused,
+    };
+
+    /// <summary>Seek requests come as {to: "+N"|"-N"|"N"|"end"} or {mode: relative|absolute|end, seconds}.</summary>
+    static string SeekTarget(JsonObject req)
+    {
+        var to = Files.Str(req, "to") ?? Files.Str(req, "target");
+        if (to is not null) return to;
+        var mode = Files.Str(req, "mode") ?? "absolute";
+        var seconds = Files.Num(req, "seconds") ?? 0;
+        var n = seconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return mode switch
+        {
+            "end" => "end",
+            "relative" => seconds >= 0 ? "+" + n : n,
+            _ => n,
+        };
+    }
+
     static JsonObject Seek(string to)
     {
         if (_current is null) return Error("seek", "nothing is playing");
@@ -396,8 +449,7 @@ public static partial class Daemon
     {
         if (!ReferenceEquals(line, _current)) return;
         _current = null;
-        if (line.WavPath is null) Ledger.Done(line.LineId, heard);
-        else Ledger.Done(line.LineId, heard);
+        Ledger.Done(line.LineId, heard);
         if (!string.IsNullOrEmpty(line.MissedId)) Missed.Remove(line.MissedId);
         if (line.WavPath is null && Pcm.TryGetValue(line.LineId, out var pcm)) History.ExportLater(line, pcm, heard, cutShort: false);
         Pcm.Remove(line.LineId);
@@ -527,16 +579,7 @@ public static partial class Daemon
 
     static JsonObject Status()
     {
-        JsonObject? playing = _current is null ? null : new JsonObject
-        {
-            ["line_id"] = _current.LineId,
-            ["text"] = _current.Text,
-            ["priority"] = _current.Priority,
-            ["session_id"] = _current.SessionId,
-            ["position_ms"] = AudioOut.PositionMs,
-            ["duration_ms"] = AudioOut.DurationMs,
-            ["paused"] = AudioOut.Paused,
-        };
+        var playing = PlayingJson();
         var head = Queue.OrderBy(l => l.Priority).ThenBy(l => l.Seq).FirstOrDefault();
         return Ok("status", new JsonObject
         {

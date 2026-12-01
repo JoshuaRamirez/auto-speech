@@ -42,7 +42,7 @@ public static partial class Synth
     {
         var result = new List<string>();
         if (text.Length <= ChunkChars) { result.Add(text); return result; }
-        var sentences = Regex.Split(text, @"(?<=[.!?…])\s+|\n\s*\n");
+        var sentences = Regex.Split(text, @"(?<=[.!?…])\s+|\n\s*\n").SelectMany(BreakLong);
         var sb = new StringBuilder();
         string? rate = null;
         string? chunkRate = null;
@@ -61,6 +61,27 @@ public static partial class Synth
         }
         if (sb.Length > 0) result.Add((chunkRate is null ? "" : chunkRate + " ") + sb.ToString().Trim());
         return result;
+    }
+
+    /// <summary>A run with no sentence break longer than ChunkChars is cut at the last space before the
+    /// limit that is not inside a [[...]] marker (or at the limit when there is none).</summary>
+    static IEnumerable<string> BreakLong(string piece)
+    {
+        while (piece.Length > ChunkChars)
+        {
+            var cut = -1;
+            var depth = 0;
+            for (var i = 0; i < ChunkChars; i++)
+            {
+                if (piece[i] == '[' && i + 1 < piece.Length && piece[i + 1] == '[') depth++;
+                else if (piece[i] == ']' && i + 1 < piece.Length && piece[i + 1] == ']') depth = Math.Max(0, depth - 1);
+                else if (piece[i] == ' ' && depth == 0) cut = i;
+            }
+            if (cut <= 0) cut = ChunkChars;
+            yield return piece[..cut];
+            piece = piece[cut..].TrimStart();
+        }
+        if (piece.Length > 0) yield return piece;
     }
 
     static async Task<short[]> RenderChunkAsync(string text, CancellationToken ct)
