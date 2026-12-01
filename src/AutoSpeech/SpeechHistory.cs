@@ -426,7 +426,7 @@ public static class SpeechHistory
         {
             var start = t;
             var end = start + spans[i].Speech * scale;
-            result.Add(new JsonObject { ["w"] = spans[i].W, ["start"] = Math.Round(start, 3), ["end"] = Math.Round(end, 3) });
+            result.Add((JsonNode)new JsonObject { ["w"] = spans[i].W, ["start"] = Math.Round(start, 3), ["end"] = Math.Round(end, 3) });
             t = end + spans[i].Pause * scale + silences.GetValueOrDefault(i);
         }
         result[^1]!["end"] = Math.Round(duration, 3);
@@ -460,7 +460,7 @@ public static class SpeechHistory
                     if (asJson)
                     {
                         var lines = new JsonArray();
-                        foreach (var line in shown) lines.Add(line);
+                        foreach (var line in shown) lines.Add((JsonNode)line);
                         return (true, new JsonObject { ["total"] = total, ["lines"] = lines }.ToJsonString(Indented));
                     }
                     return (true, FormatLines(shown, total));

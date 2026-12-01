@@ -103,7 +103,7 @@ public static class Doctor
     {
         var arr = new JsonArray();
         foreach (var c in checks)
-            arr.Add(new JsonObject { ["name"] = c.Name, ["status"] = c.Status, ["detail"] = c.Detail });
+            arr.Add((JsonNode)new JsonObject { ["name"] = c.Name, ["status"] = c.Status, ["detail"] = c.Detail });
         return new JsonObject { ["healthy"] = Healthy(checks), ["checks"] = arr };
     }
 
