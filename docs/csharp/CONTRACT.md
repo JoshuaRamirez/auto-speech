@@ -46,7 +46,7 @@ Every reply has `"status": "ok" | "queued" | "error"`, `"action"`, and on error 
 | `speak` | `text`, `priority` (1–4), `session_id?`, `line_id?`, `hold?` (default true), `missed_id?`, `origin_file?`, `sender?`, `source?` | `{status:queued, line_id, position}` or `{status:ok, line:{…ledger record…}}` when the id is already queued/playing/done today |
 | `play_history` | `line_id` or `wav` + `text` | `{status:queued, line_id}` |
 | `interrupt` | `session_id?`, `source?` | stops the playing line **only if it is that session's** (or no session given = stop current), purges that session's queued lines only; the cut line goes on the missed list (reason "cut short") |
-| `session_prompt` | `session_id` | a new prompt in that session: drops its P3/P4 lines (playing or queued); its P1/P2 and every other session's lines stay |
+| `session_prompt` | `session_id` | a new prompt in that session: drops only its P4 narration (playing or queued). Its P3 replies, P1/P2 and every other session's lines stay and play in turn (the #37 queuing fix: lines queue, never interrupt) |
 | `stop` | — | stops current, purges the whole queue (explicit user stop) |
 | `pause` / `resume` / `restart` | — | |
 | `seek` | `to`: `"+N"`, `"-N"`, `"N"`, `"end"` (seconds), **or** `mode`: `relative`\|`absolute`\|`end` + `seconds` | `{position_ms}` |
@@ -75,3 +75,15 @@ session's lines.
 - `SoundYield.WhoHolds() : List<string>` — labels of other apps playing sound that should hold speech now (empty = free to play). The daemon excludes its own pid.
 - `Speaker.Prefix(string? sessionId, double now) : string?` — the words to say before a line when the speaker changed or the quiet gap passed (null = say nothing), and it records the speaker as last.
 - `Speaker.NameOf(string? sessionId) : string?` — the sender name for sidecars and the missed list.
+
+## Notes for the test lanes (2026-12-01 13:45)
+
+- There is no null sink: `AUTO_SPEECH_SINK` is ignored and the daemon always plays through the one CoreAudio stream.
+  Keep test lines short, keep audio tests in the `audio` collection, and send `hold:false` (or write
+  `[sound_yield] enabled = false` into the private home) so another app's sound on this Mac cannot hold them.
+- P2 never preempts; only P1 does (the cut line is requeued). A reply's next clip (`<id>-cN`, same session) plays
+  before any other line except P1.
+- The ledger record (`status {line_id}` → `line`) has `state` queued|playing|done|dropped (never `cut_short`;
+  a cut line is `dropped` with `cut_short: true`), plus `heard_ms` and `duration_ms`.
+- The Roslyn workspace loads: NativeAOT is publish-only (`-p:PublishAot=true`), and publish uses the patched
+  10.0.15 runtime and ILCompiler packs (GHSA-p3jp-9v83-76w9). No ILCompiler PackageReference is needed.
