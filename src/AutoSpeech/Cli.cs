@@ -1,11 +1,7 @@
 namespace AutoSpeech;
 
-/// <summary>The CLI dispatcher (owned by the CLI/Hooks peer). Skeleton so the solution compiles.</summary>
+/// <summary>The CLI entry: every verb is routed by <see cref="CliDispatch"/>.</summary>
 public static class Cli
 {
-    public static int Run(string[] args)
-    {
-        Console.Error.WriteLine("auto-speech: CLI not built yet");
-        return 2;
-    }
+    public static int Run(string[] args) => CliDispatch.Run(args);
 }
