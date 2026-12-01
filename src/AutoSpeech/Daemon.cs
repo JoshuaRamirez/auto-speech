@@ -449,8 +449,7 @@ public static partial class Daemon
     {
         if (!ReferenceEquals(line, _current)) return;
         _current = null;
-        if (line.WavPath is null) Ledger.Done(line.LineId, heard);
-        else Ledger.Done(line.LineId, heard);
+        Ledger.Done(line.LineId, heard);
         if (!string.IsNullOrEmpty(line.MissedId)) Missed.Remove(line.MissedId);
         if (line.WavPath is null && Pcm.TryGetValue(line.LineId, out var pcm)) History.ExportLater(line, pcm, heard, cutShort: false);
         Pcm.Remove(line.LineId);
