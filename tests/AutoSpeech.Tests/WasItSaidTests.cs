@@ -50,6 +50,10 @@ public sealed class WasItSaidTests : IDisposable
         Assert.Equal(WasItSaid.Played, verdict.Verdict);
         Assert.Equal(30, verdict.PlayedSeconds);
         Assert.Equal(WasItSaid.CutOff, WasItSaid.Judge(false, true, WasItSaid.Combine([C("done", 0, 10), C("dropped", 12, 0, "interrupted"), C("done", 15, 25)]), false).Verdict);
+        // every clip done is the line played, however short one clip's clock time (he skipped ahead in it)
+        Assert.Equal(WasItSaid.Played, WasItSaid.Judge(false, true, WasItSaid.Combine([C("done", 0, 10), C("done", 12, 14), C("done", 15, 25), C("done", 26, 36)]), false).Verdict);
+        // a dropped clip is the line's miss once the others have settled
+        Assert.Equal(WasItSaid.DeviceGone, WasItSaid.Judge(false, true, WasItSaid.Combine([C("done", 0, 10), new("d", "dropped", "failed: output device unavailable", 1, null, null, 10)]), false).Verdict);
         // a clip still to play comes before a dropped one: the line is still being said
         Assert.Equal(WasItSaid.Waiting, WasItSaid.Judge(false, true, WasItSaid.Combine([C("dropped", 1, 0, "interrupted"), C("queued", 0, 0)]), false).Verdict);
     }
@@ -102,5 +106,10 @@ public sealed class WasItSaidTests : IDisposable
         Assert.StartsWith("never-played: ", o.ToString(), StringComparison.Ordinal);
 
         Assert.Equal(CliDispatch.ExitBadArg, CliDispatch.Run(["said"], TextReader.Null, new StringWriter(), new StringWriter(), false));
+
+        // a blank line id is still asked (a turn that queued nothing): mute and autoplay are judged before the ledger
+        o = new StringWriter();
+        Assert.Equal(CliDispatch.ExitOk, CliDispatch.Run(["said", "--line-id", "", "--session-id", "none", "--past-deadline", "--json"], TextReader.Null, o, e, false));
+        Assert.Equal(WasItSaid.AutoplayOff, Files.Str(JsonNode.Parse(o.ToString()), "verdict"));
     }
 }
