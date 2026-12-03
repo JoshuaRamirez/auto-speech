@@ -177,7 +177,7 @@ public static class WasItSaid
         {
             // each clip judged on its own as if past the deadline: only a clip played to its end counts as heard
             var own = Judge(false, true, c, pastDeadline: true);
-            clipsJson.Add(new JsonObject
+            clipsJson.Add((JsonNode)new JsonObject
             {
                 ["line_id"] = c.LineId,
                 ["state"] = c.State,
@@ -186,7 +186,8 @@ public static class WasItSaid
                 ["played_seconds"] = Math.Round(c.PlayedSeconds, 3),
                 ["expected_seconds"] = Math.Round(c.ExpectedSeconds, 3),
             });
-            if (!own.Played) unplayed.Add(c.LineId);
+            // a JsonValue made here, not JsonArray.Add<T>: the generic Add asks the serializer for metadata NativeAOT trims away
+            if (!own.Played) unplayed.Add((JsonNode)JsonValue.Create(c.LineId));
         }
         return new JsonObject
         {
