@@ -258,6 +258,15 @@ public static partial class Daemon
                     }
                     return status;
                 }
+            case "was_said":
+                {
+                    // the one owner of "was it said": the same answer the said verb gives, over the socket
+                    var ids = (req["line_ids"] as JsonArray)?.Select(static n => n?.GetValue<string>() ?? "").ToList() ?? [];
+                    if (Files.Str(req, "line_id") is { } one && ids.Count == 0) ids.Add(one);
+                    if (ids.Count == 0) return Error(action, "give line_id or line_ids");
+                    return Ok(action, WasItSaid.Answer(ids, Files.Str(req, "session_id"), Files.Bool(req, "past_deadline") == true,
+                        Files.Bool(req, "check_autoplay") != false));
+                }
             case "queue":
                 {
                     var items = QueueJson();
