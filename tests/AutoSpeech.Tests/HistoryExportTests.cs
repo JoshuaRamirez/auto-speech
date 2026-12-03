@@ -78,7 +78,7 @@ public sealed class HistoryExportTests : IDisposable
     }
 
     [Fact]
-    public void Export_waits_for_the_history_lock()
+    public async Task Export_waits_for_the_history_lock()
     {
         Directory.CreateDirectory(HistoryDir);
         using var held = new ManualResetEventSlim();
@@ -91,7 +91,7 @@ public sealed class HistoryExportTests : IDisposable
         var sw = Stopwatch.StartNew();
         var wav = History.Export(MarkedLine(), new short[2400], 50, cutShort: false, History.Load());
         sw.Stop();
-        holder.Wait();
+        await holder;
         Assert.NotNull(wav);
         Assert.True(sw.ElapsedMilliseconds >= 400, $"export did not wait for the lock ({sw.ElapsedMilliseconds} ms)");
     }
