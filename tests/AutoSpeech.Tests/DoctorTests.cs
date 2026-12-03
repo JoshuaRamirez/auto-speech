@@ -1,4 +1,4 @@
-using System.Net.Sockets;
+﻿using System.Net.Sockets;
 using System.Text;
 using System.Text.Json.Nodes;
 
@@ -125,6 +125,39 @@ public sealed class DoctorTests
         reply["queued"] = JsonNode.Parse("40");
         Assert.Equal(Doctor.Warn, Doctor.QueueCheck(reply).Status);
         reply["queued"] = JsonNode.Parse("0");
+        Assert.Equal("idle", Doctor.QueueCheck(reply).Detail);
+    }
+
+    [Fact]
+    public void CSharpDaemonStatusFieldsAreRead()
+    {
+        // The shape Daemon.Status() emits: uptime_s, paused, playing, queue_depth, holding.
+        var reply = JsonNode.Parse("""
+            {"status":"ok","action":"status","uptime_s":3725.0,"paused":false,
+             "playing":{"line_id":"l1","text":"hi","priority":2},"queue_depth":2,
+             "holding":{"for":["Google Chrome (com.google.Chrome) (pid 7)"],"since":1.0}}
+            """)!.AsObject();
+        var daemon = Doctor.DaemonCheck(reply, 4242, true);
+        Assert.Equal(Doctor.Ok, daemon.Status);
+        Assert.Contains("up 1h 2m", daemon.Detail);
+        Assert.Contains("state=playing", daemon.Detail);
+        var queue = Doctor.QueueCheck(reply);
+        Assert.Equal(Doctor.Ok, queue.Status);
+        Assert.StartsWith("depth=2/32, a line is playing", queue.Detail);
+        Assert.Contains("held for Google Chrome", queue.Detail);
+        Assert.NotEqual("idle", queue.Detail);
+
+        // Playing alone (nothing queued) is not idle either.
+        reply["queue_depth"] = 0;
+        reply["holding"] = null;
+        Assert.Equal("depth=0/32, a line is playing", Doctor.QueueCheck(reply).Detail);
+
+        // Paused warns and says so.
+        reply["paused"] = true;
+        reply["playing"] = null;
+        var paused = Doctor.DaemonCheck(reply, 4242, true);
+        Assert.Equal(Doctor.Warn, paused.Status);
+        Assert.Contains("state=paused", paused.Detail);
         Assert.Equal("idle", Doctor.QueueCheck(reply).Detail);
     }
 

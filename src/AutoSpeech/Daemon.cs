@@ -554,10 +554,10 @@ public static partial class Daemon
         var head = ordered[0];
         if (head.Hold && head.Priority > 1)
         {
-            var holders = SafeWhoHolds();
+            var (holders, inMeeting) = YieldCheck();
             if (holders.Count > 0)
             {
-                if (SafeInMeeting())
+                if (inMeeting)
                 {
                     // In a meeting a line is never held: it is set aside at once for later.
                     Queue.Remove(head);
@@ -617,16 +617,21 @@ public static partial class Daemon
     public static string ReplyGroup(Line line) =>
         (line.SessionId ?? "") + "|" + System.Text.RegularExpressions.Regex.Replace(line.LineId, @"-c\d+$", "");
 
-    static List<string> SafeWhoHolds()
+    /// <summary>The gate's one question per tick: who holds speech and whether that is a meeting, both from a
+    /// single <see cref="SoundYield.Assess()"/> (one Core Audio read, native process lookups, no /bin/ps).
+    /// Fails open: an error holds nothing.</summary>
+    public static (List<string> Holders, bool InMeeting) YieldCheck()
     {
-        try { return SoundYield.WhoHolds(); }
-        catch (Exception e) { Log($"sound-yield check failed: {e.Message}"); return []; }
-    }
-
-    static bool SafeInMeeting()
-    {
-        try { return SoundYield.InMeeting(); }
-        catch (Exception e) { Log($"meeting check failed: {e.Message}"); return false; }
+        try
+        {
+            var a = SoundYield.Assess();
+            return (SoundYield.Holders(a), a.InMeeting);
+        }
+        catch (Exception e)
+        {
+            Log($"sound-yield check failed: {e.Message}");
+            return ([], false);
+        }
     }
 
     static bool SafeSelfAnnounced(Line line)
@@ -694,6 +699,7 @@ public static partial class Daemon
                 ? new JsonObject { ["for"] = new JsonArray(head.HeldFor.Select(h => (JsonNode?)h).ToArray()), ["since"] = head.HoldStartedAt }
                 : null,
             ["audio"] = AudioOut.Telemetry(),
+            ["yield"] = SoundYield.Telemetry(),
             ["replays_history"] = true,
             ["socket"] = Paths.Socket,
             ["state_dir"] = Paths.StateDir,

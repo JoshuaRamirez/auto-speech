@@ -1,4 +1,4 @@
-using System.Text.Json.Nodes;
+﻿using System.Text.Json.Nodes;
 
 namespace AutoSpeech.Tests;
 
@@ -131,6 +131,64 @@ public sealed class SoundYieldTests
             [new(11, "com.example.game"), new(12, "com.example.other")], NoTable, 1, null, null);
         Assert.Equal(11, Assert.Single(a.Excepted).Pid);
         Assert.Equal(12, Assert.Single(a.Blockers).Pid);
+    }
+
+    [Fact]
+    public void DaemonYieldCheck_AssessesOnceAndNeverForksPs()
+    {
+        using var env = new YieldEnv();
+        var assessed = SoundYield.Assessments;
+        var forks = SoundYield.PsForks;
+        var (holders, inMeeting) = Daemon.YieldCheck();
+        Assert.Equal(assessed + 1, SoundYield.Assessments);
+        Assert.Equal(forks, SoundYield.PsForks);
+        Assert.NotNull(holders);
+        if (inMeeting) Assert.NotEmpty(holders);
+        var t = SoundYield.Telemetry();
+        Assert.Equal(SoundYield.Assessments, (long)t["assessments"]!);
+        Assert.Equal(SoundYield.PsForks, (long)t["ps_forks"]!);
+        Assert.True((double)t["assess_last_ms"]! >= 0);
+    }
+
+    [Fact]
+    public void Holders_ReadsOneAssessmentWithoutAssessingAgain()
+    {
+        var s = new SoundYield.Settings { Players = ["com.spotify.client"] };
+        var a = SoundYield.Classify(s, [new(9, "com.spotify.client", "Spotify")], NoTable, 1, null, null);
+        var assessed = SoundYield.Assessments;
+        Assert.Equal(["Spotify (com.spotify.client) (pid 9)"], SoundYield.Holders(a));
+        Assert.False(a.InMeeting);
+        Assert.Equal(assessed, SoundYield.Assessments);
+        var meeting = SoundYield.Classify(s, [new(5, "us.zoom.xos", "zoom", true, true)], NoTable, 1, null, null);
+        Assert.True(meeting.InMeeting);
+        Assert.Equal(["zoom (us.zoom.xos) (pid 5)"], SoundYield.Holders(meeting));
+    }
+
+    [Fact]
+    public void ProcessTableFor_ReadsParentsNativelyWithoutPs()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        using var child = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("/bin/sleep", "5") { UseShellExecute = false })!;
+        try
+        {
+            var forks = SoundYield.PsForks;
+            var lookups = SoundYield.ProcessLookups;
+            var table = SoundYield.ProcessTableFor([child.Id]);
+            Assert.Equal(forks, SoundYield.PsForks);
+            Assert.True(SoundYield.ProcessLookups > lookups);
+            Assert.Equal(Environment.ProcessId, table[child.Id].Ppid);
+            Assert.Equal("/bin/sleep", table[child.Id].Command);
+            Assert.Equal("sleep", SoundYield.NameOf(table, child.Id));
+            // Its ancestors are read too, so IsOwn can walk up: the child's parent is this process.
+            Assert.True(table.ContainsKey(Environment.ProcessId));
+            Assert.True(SoundYield.IsOwn(child.Id, table, Environment.ProcessId, null));
+            // A pid that does not exist gives no row and no error.
+            Assert.Empty(SoundYield.ProcessTableFor([int.MaxValue - 7]));
+        }
+        finally
+        {
+            child.Kill();
+        }
     }
 
     [Fact]

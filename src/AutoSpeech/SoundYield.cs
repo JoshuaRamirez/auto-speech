@@ -1,4 +1,5 @@
-﻿using System.Globalization;
+﻿using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -124,9 +125,12 @@ public static class SoundYield
     /// <summary>Who holds speech right now: the labels of the apps whose sound holds it (or, in a meeting, the
     /// meeting apps and "meeting mode (manual)"). Empty when nothing holds, when sound-yield is off (unless his own
     /// meeting mode is on, which holds even then, as in Python) and when no probe can answer (fail open).</summary>
-    public static List<string> WhoHolds()
+    public static List<string> WhoHolds() => Holders(Assess());
+
+    /// <summary>Who holds speech in one assessment (see <see cref="WhoHolds()"/>). The daemon asks this and
+    /// <see cref="Assessment.InMeeting"/> of the same assessment, so one tick costs one probe.</summary>
+    public static List<string> Holders(Assessment a)
     {
-        var a = Assess();
         if (!a.Hold) return [];
         return a.InMeeting ? MeetingNames(a) : [.. a.Blockers.Select(Label)];
     }
@@ -435,8 +439,64 @@ public static class SoundYield
         return table;
     }
 
-    public static Dictionary<int, (int Ppid, string Command)> ProcessTable() =>
-        ParseProcessTable(Client.Run("/bin/ps", "-axo", "pid=,ppid=,command="));
+    /// <summary>The whole process table from /bin/ps: one fork. The gate no longer calls it per tick (see
+    /// <see cref="ProcessTableFor"/>); it is the fallback when libproc cannot be loaded.</summary>
+    public static Dictionary<int, (int Ppid, string Command)> ProcessTable()
+    {
+        Interlocked.Increment(ref _psForks);
+        return ParseProcessTable(Client.Run("/bin/ps", "-axo", "pid=,ppid=,command="));
+    }
+
+    /// <summary>The process-table rows <see cref="NameOf"/> and <see cref="IsOwn"/> need for these pids: each
+    /// pid and its ancestors up to six up, read in-process from libproc (proc_pidinfo short BSD info for the
+    /// parent and name, proc_pidpath for the executable path), so no process is spawned. Falls back to one
+    /// /bin/ps when libproc is not loadable.</summary>
+    public static Dictionary<int, (int Ppid, string Command)> ProcessTableFor(IEnumerable<int> pids)
+    {
+        var table = new Dictionary<int, (int Ppid, string Command)>();
+        try
+        {
+            foreach (var pid in pids.Distinct())
+            {
+                var cur = pid;
+                for (var depth = 0; depth < 7 && cur > 0 && !table.ContainsKey(cur); depth++)
+                {
+                    if (NativeProcess(cur) is not { } row) break;
+                    table[cur] = row;
+                    if (row.Ppid <= 1 || row.Ppid == cur) break;
+                    cur = row.Ppid;
+                }
+            }
+            return table;
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            return ProcessTable();
+        }
+    }
+
+    /// <summary>One process's parent and command (its executable path, or its short name when the path is not
+    /// readable) from libproc; null when the process is gone or not visible.</summary>
+    static unsafe (int Ppid, string Command)? NativeProcess(int pid)
+    {
+        if (!OperatingSystem.IsMacOS()) throw new DllNotFoundException("libproc is macOS only");
+        Interlocked.Increment(ref _processLookups);
+        var info = stackalloc byte[ShortBsdInfoSize];
+        if (ProcPidInfo(pid, ProcPidtShortBsdInfo, 0, info, ShortBsdInfoSize) < ShortBsdInfoSize) return null;
+        var ppid = *(int*)(info + 4);
+        var path = stackalloc byte[ProcPidPathMax];
+        var len = ProcPidPath(pid, path, ProcPidPathMax);
+        string command;
+        if (len > 0) command = Encoding.UTF8.GetString(path, len);
+        else
+        {
+            var comm = info + 16;
+            var n = 0;
+            while (n < 16 && comm[n] != 0) n++;
+            command = Encoding.UTF8.GetString(comm, n);
+        }
+        return (ppid, command);
+    }
 
     /// <summary>The executable's base name from a process's command line ("" when unknown).</summary>
     public static string NameOf(IReadOnlyDictionary<int, (int Ppid, string Command)> table, int pid)
@@ -489,12 +549,52 @@ public static class SoundYield
 
     public static Assessment Assess(Settings settings)
     {
-        var manual = ReadMeeting(MeetingPath(), Files.Now());
-        if (!settings.Enabled) return Disabled(settings, manual);
-        var playing = PlayingProcesses(out var error);
-        if (playing is null) return Finish(AssessFallback(settings, error), manual);
-        var table = playing.Count == 0 ? [] : ProcessTable();
-        return Classify(settings, playing, table, Environment.ProcessId, OwnMpvPid(), manual);
+        var started = Stopwatch.GetTimestamp();
+        try
+        {
+            var manual = ReadMeeting(MeetingPath(), Files.Now());
+            if (!settings.Enabled) return Disabled(settings, manual);
+            var playing = PlayingProcesses(out var error);
+            if (playing is null) return Finish(AssessFallback(settings, error), manual);
+            var table = playing.Count == 0 ? [] : ProcessTableFor(playing.Select(p => p.Pid));
+            return Classify(settings, playing, table, Environment.ProcessId, OwnMpvPid(), manual);
+        }
+        finally
+        {
+            var ticks = Stopwatch.GetElapsedTime(started).Ticks;
+            Interlocked.Increment(ref _assessments);
+            Interlocked.Add(ref _assessTicks, ticks);
+            Interlocked.Exchange(ref _lastAssessTicks, ticks);
+        }
+    }
+
+    // ------------------------------------------------------------------ telemetry
+
+    static long _assessments, _assessTicks, _lastAssessTicks, _processLookups, _psForks;
+
+    /// <summary>How many times the gate has assessed the system in this process.</summary>
+    public static long Assessments => Interlocked.Read(ref _assessments);
+
+    /// <summary>How many times /bin/ps has been spawned in this process (0 while libproc answers).</summary>
+    public static long PsForks => Interlocked.Read(ref _psForks);
+
+    /// <summary>How many native (libproc) process lookups the gate has made.</summary>
+    public static long ProcessLookups => Interlocked.Read(ref _processLookups);
+
+    /// <summary>The gate's cost so far: assessments, their mean and last duration, native process lookups
+    /// and /bin/ps forks (the daemon's status carries this as "yield").</summary>
+    public static JsonObject Telemetry()
+    {
+        var n = Assessments;
+        var total = TimeSpan.FromTicks(Interlocked.Read(ref _assessTicks)).TotalMilliseconds;
+        return new JsonObject
+        {
+            ["assessments"] = n,
+            ["assess_mean_ms"] = n == 0 ? 0 : Math.Round(total / n, 3),
+            ["assess_last_ms"] = Math.Round(TimeSpan.FromTicks(Interlocked.Read(ref _lastAssessTicks)).TotalMilliseconds, 3),
+            ["process_lookups"] = ProcessLookups,
+            ["ps_forks"] = PsForks,
+        };
     }
 
     /// <summary><c>yield off</c>: no probe, no sound hold, no detected meeting; his own meeting mode still holds.</summary>
@@ -614,6 +714,17 @@ public static class SoundYield
 
     [DllImport("libc", EntryPoint = "kill", ExactSpelling = true)]
     static extern int SysKill(int pid, int sig);
+
+    const string LibProc = "/usr/lib/libproc.dylib";
+    const int ProcPidtShortBsdInfo = 13; // PROC_PIDT_SHORTBSDINFO: struct proc_bsdshortinfo
+    const int ShortBsdInfoSize = 64;     // pid, ppid, pgid, status, comm[16], flags, 6 ids, rfu
+    const int ProcPidPathMax = 4096;     // PROC_PIDPATHINFO_MAXSIZE
+
+    [DllImport(LibProc, EntryPoint = "proc_pidinfo", ExactSpelling = true)]
+    static extern unsafe int ProcPidInfo(int pid, int flavor, ulong arg, void* buffer, int bufferSize);
+
+    [DllImport(LibProc, EntryPoint = "proc_pidpath", ExactSpelling = true)]
+    static extern unsafe int ProcPidPath(int pid, byte* buffer, uint bufferSize);
 
     public static uint FourCC(string code) =>
         ((uint)code[0] << 24) | ((uint)code[1] << 16) | ((uint)code[2] << 8) | code[3];

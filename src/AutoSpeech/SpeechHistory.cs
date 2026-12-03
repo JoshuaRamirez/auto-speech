@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -612,6 +612,44 @@ public static class SpeechHistory
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             return ($"history failed: {e.Message}", true);
+        }
+    }
+
+    /// <summary>Archive rendered PCM (the daemon's played line) the same way <see cref="Archive"/> archives a WAV:
+    /// under the history lock, the WAV written to a dot-.tmp and moved in, the sidecar (say markup stripped)
+    /// written last, then eviction to <c>max_gb</c> in decimal GB. <paramref name="extra"/> keys are added to the
+    /// sidecar as they are (the daemon's heard_ms and cut_short). Null when the history is off or the disk
+    /// refused.</summary>
+    public static string? ArchivePcm(short[] pcm, JsonObject meta, JsonObject? extra = null)
+    {
+        var settings = LoadSettings();
+        if (!settings.Enabled) return null;
+        var when = Number(meta, "spoken_at") ?? Files.Now();
+        var id = Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant();
+        var stem = StemFor(when, id);
+        var dir = Dir;
+        try
+        {
+            return Files.WithLock(LockAnchor, () =>
+            {
+                Directory.CreateDirectory(dir);
+                var tmpWav = Path.Combine(dir, "." + stem + ".wav.tmp");
+                Wav.WriteMono(tmpWav, pcm);
+                var sidecar = Sidecar(tmpWav, meta, when, id, stem);
+                if (extra is not null)
+                    foreach (var (key, value) in extra) sidecar[key] = value?.DeepClone();
+                var dstWav = Path.Combine(dir, stem + ".wav");
+                File.Move(tmpWav, dstWav, overwrite: true);
+                var tmpJson = Path.Combine(dir, "." + stem + ".json.tmp");
+                File.WriteAllText(tmpJson, sidecar.ToJsonString(Indented) + "\n", new UTF8Encoding(false));
+                File.Move(tmpJson, Path.Combine(dir, stem + ".json"), overwrite: true);
+                PruneUnlocked(settings.MaxGb);
+                return dstWav;
+            });
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
         }
     }
 }

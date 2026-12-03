@@ -136,6 +136,8 @@ public static unsafe class AudioOut
             running = true;
             lastActiveTicks = Stopwatch.GetTimestamp();
         }
+        // Follow the default output and its death from the first open on (outside the lock: it reads Core Audio).
+        EnsureDeviceListeners();
     }
 
     /// <summary>Load a new clip from sample 0 (replacing any current one without calling its callback).
@@ -236,11 +238,24 @@ public static unsafe class AudioOut
     /// The next clip after a close gets 250 ms of leading silence so a waking Bluetooth link keeps its first word.</summary>
     public static void CloseIfIdle(TimeSpan idle)
     {
-        nint q;
         lock (Gate)
         {
             if (queue == 0 || clip != null || Stopwatch.GetElapsedTime(lastActiveTicks) < idle)
                 return;
+        }
+        if (CloseQueue())
+            Daemon.Log($"audio: output closed after {idle.TotalSeconds:0} s idle");
+    }
+
+    /// <summary>Stop and dispose the open queue (if any). The clip, if one is loaded, stays loaded. Returns
+    /// whether a queue was closed.</summary>
+    static bool CloseQueue()
+    {
+        nint q;
+        lock (Gate)
+        {
+            if (queue == 0 || closing)
+                return false;
             q = queue;
             closing = true;
         }
@@ -262,7 +277,177 @@ public static unsafe class AudioOut
             tail = null;
             Array.Clear(buffers);
         }
-        Daemon.Log($"audio: output closed after {idle.TotalSeconds:0} s idle");
+        return true;
+    }
+
+    // ---- output device changes ----
+
+    public const string DeviceActionNone = "none";
+    public const string DeviceActionClose = "close";
+    public const string DeviceActionReopen = "reopen";
+    public const string EventDefaultChanged = "default-output-changed";
+    public const string EventAliveChanged = "device-alive-changed";
+
+    const uint SelDefaultOutput = 0x644F7574; // 'dOut' kAudioHardwarePropertyDefaultOutputDevice
+    const uint SelDeviceIsAlive = 0x6C69766E; // 'livn' kAudioDevicePropertyDeviceIsAlive
+    const uint ScopeGlobal = 0x676C6F62;      // 'glob'
+
+    static bool systemListener;
+    static uint aliveListenedDevice;
+    static long deviceEvents;
+    static long reopens;
+    static string? lastDeviceEvent;
+
+    /// <summary>What a device event does to the output. Pure. A change of default output, or the device dying,
+    /// while the queue is open closes it (it would keep feeding a stale or dead device until the idle close);
+    /// with a clip loaded it reopens at once on the new default, from the last sample heard, after the wake
+    /// silence. A device that comes alive again, or any event while closed, changes nothing: the next clip
+    /// opens on whatever is the default then.</summary>
+    public static string DeviceAction(string evt, bool deviceAlive, bool queueOpen, bool clipActive)
+    {
+        if (!queueOpen) return DeviceActionNone;
+        if (evt == EventAliveChanged && deviceAlive) return DeviceActionNone;
+        if (evt != EventDefaultChanged && evt != EventAliveChanged) return DeviceActionNone;
+        return clipActive ? DeviceActionReopen : DeviceActionClose;
+    }
+
+    /// <summary>Listen for the default output changing (on the system object) and for the current default
+    /// device dying (on that device), once each. Safe to call often; never makes a sound.</summary>
+    public static void EnsureDeviceListeners()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        try
+        {
+            lock (Gate)
+            {
+                if (!systemListener)
+                {
+                    var address = new AudioObjectPropertyAddress { Selector = SelDefaultOutput, Scope = ScopeGlobal, Element = 0 };
+                    int status = AudioObjectAddPropertyListener(1, &address, &OnDeviceProperty, null);
+                    systemListener = status == 0;
+                    if (status != 0) Daemon.Log($"audio: listening for default-output changes failed OSStatus {status}");
+                }
+                var device = DefaultDeviceId();
+                if (device == 0 || device == aliveListenedDevice) return;
+                var alive = new AudioObjectPropertyAddress { Selector = SelDeviceIsAlive, Scope = ScopeGlobal, Element = 0 };
+                if (aliveListenedDevice != 0)
+                    AudioObjectRemovePropertyListener(aliveListenedDevice, &alive, &OnDeviceProperty, null);
+                int st = AudioObjectAddPropertyListener(device, &alive, &OnDeviceProperty, null);
+                aliveListenedDevice = st == 0 ? device : 0;
+                if (st != 0) Daemon.Log($"audio: listening for device {device} alive failed OSStatus {st}");
+            }
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        {
+            Daemon.Log($"audio: device listeners unavailable: {e.Message}");
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static int OnDeviceProperty(uint objectId, uint count, AudioObjectPropertyAddress* addresses, void* user)
+    {
+        try
+        {
+            for (uint i = 0; i < count; i++)
+            {
+                var evt = addresses[i].Selector == SelDefaultOutput ? EventDefaultChanged
+                    : addresses[i].Selector == SelDeviceIsAlive ? EventAliveChanged : null;
+                if (evt is null) continue;
+                var device = objectId;
+                // Never act on Core Audio's notification thread: a synchronous queue stop from here can deadlock.
+                ThreadPool.UnsafeQueueUserWorkItem(static s => HandleDeviceEvent(s.evt, s.device), (evt, device), preferLocal: false);
+            }
+        }
+        catch (Exception e)
+        {
+            try { Daemon.Log($"audio: device listener failed: {e.Message}"); } catch { }
+        }
+        return 0;
+    }
+
+    /// <summary>Act on one device event (see <see cref="DeviceAction"/>) and log it. Public so a test can drive
+    /// it with the queue closed, which makes no sound.</summary>
+    public static string HandleDeviceEvent(string evt, uint device)
+    {
+        bool alive = evt != EventAliveChanged || DeviceAlive(device);
+        bool open, active;
+        lock (Gate)
+        {
+            deviceEvents++;
+            lastDeviceEvent = evt;
+            open = queue != 0;
+            active = clip != null;
+        }
+        var action = DeviceAction(evt, alive, open, active);
+        Daemon.Log($"audio: device event {evt} device={device} alive={alive} default={DefaultDeviceName() ?? "none"} open={open} clip={active} action={action}");
+        if (action == DeviceActionNone)
+        {
+            EnsureDeviceListeners();
+            return action;
+        }
+        CloseQueue();
+        if (action == DeviceActionReopen)
+        {
+            Action<long>? finished = null;
+            long heard = 0;
+            lock (Gate)
+            {
+                if (clip != null)
+                {
+                    // Whatever sat in the dead queue's buffers was never heard: play it again from the last sample heard.
+                    readPos = playedPos;
+                    lastQueued = false;
+                    gen++;
+                    wakePending = true;
+                }
+            }
+            try
+            {
+                Open();
+                lock (Gate) reopens++;
+            }
+            catch (InvalidOperationException e)
+            {
+                // No device to open on: finish the line with what was heard so the daemon is never stuck on it.
+                lock (Gate)
+                {
+                    if (clip != null)
+                    {
+                        finished = onFinished;
+                        heard = SamplesToMs(playedPos);
+                        ClearClip();
+                    }
+                }
+                Daemon.Log($"audio: reopen after {evt} failed, line finished at {heard} ms: {e.Message}");
+                finished?.Invoke(heard);
+            }
+        }
+        EnsureDeviceListeners();
+        return action;
+    }
+
+    static uint DefaultDeviceId()
+    {
+        var address = new AudioObjectPropertyAddress { Selector = SelDefaultOutput, Scope = ScopeGlobal, Element = 0 };
+        uint device = 0;
+        uint size = sizeof(uint);
+        return AudioObjectGetPropertyData(1, &address, 0, null, &size, &device) == 0 ? device : 0;
+    }
+
+    static bool DeviceAlive(uint device)
+    {
+        if (device == 0) return false;
+        try
+        {
+            var address = new AudioObjectPropertyAddress { Selector = SelDeviceIsAlive, Scope = ScopeGlobal, Element = 0 };
+            uint alive = 0;
+            uint size = sizeof(uint);
+            return AudioObjectGetPropertyData(device, &address, 0, null, &size, &alive) == 0 && alive != 0;
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return false;
+        }
     }
 
     public static JsonObject Telemetry()
@@ -287,6 +472,11 @@ public static unsafe class AudioOut
                 ["duration_ms"] = clip == null ? 0 : SamplesToMs(clip.Length),
                 ["idle_seconds"] = clip != null ? 0 : Math.Round(Stopwatch.GetElapsedTime(lastActiveTicks).TotalSeconds, 1),
                 ["default_device"] = device,
+                ["device_listener"] = systemListener,
+                ["alive_listener_device"] = aliveListenedDevice,
+                ["device_events"] = deviceEvents,
+                ["last_device_event"] = lastDeviceEvent,
+                ["reopens"] = reopens,
             };
         }
     }
@@ -557,6 +747,14 @@ public static unsafe class AudioOut
     [DllImport(CoreAudio)]
     static extern int AudioObjectGetPropertyData(uint objectId, AudioObjectPropertyAddress* address,
         uint qualifierSize, void* qualifier, uint* ioSize, void* data);
+
+    [DllImport(CoreAudio)]
+    static extern int AudioObjectAddPropertyListener(uint objectId, AudioObjectPropertyAddress* address,
+        delegate* unmanaged[Cdecl]<uint, uint, AudioObjectPropertyAddress*, void*, int> listener, void* clientData);
+
+    [DllImport(CoreAudio)]
+    static extern int AudioObjectRemovePropertyListener(uint objectId, AudioObjectPropertyAddress* address,
+        delegate* unmanaged[Cdecl]<uint, uint, AudioObjectPropertyAddress*, void*, int> listener, void* clientData);
 
     [DllImport(CoreFoundation)]
     static extern nint CFStringGetLength(nint str);

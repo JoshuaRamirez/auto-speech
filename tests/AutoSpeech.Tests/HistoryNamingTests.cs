@@ -1,4 +1,4 @@
-namespace AutoSpeech.Tests;
+﻿namespace AutoSpeech.Tests;
 
 /// <summary>History files are named by UTC time, as the Python wrote them, so a name sort is spoken order
 /// across the cutover (local-time names sorted before the older UTC-named Python files).</summary>
@@ -28,7 +28,7 @@ public sealed class HistoryNamingTests : IDisposable
     {
         var before = DateTime.UtcNow.AddSeconds(-1);
         var line = new Line { LineId = "hist-utc", Text = "History naming test." };
-        var wav = History.Export(line, new short[2400], 100, cutShort: false, History.Load());
+        var wav = History.Export(line, new short[2400], 100, cutShort: false, History.Load())!;
         var after = DateTime.UtcNow.AddSeconds(1);
 
         var stamp = DateTime.ParseExact(Path.GetFileName(wav)[..19], "yyyyMMdd-HHmmss-fff", System.Globalization.CultureInfo.InvariantCulture);
