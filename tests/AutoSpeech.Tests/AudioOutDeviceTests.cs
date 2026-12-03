@@ -6,6 +6,35 @@
 [Collection("audio")]
 public class AudioOutDeviceTests
 {
+    /// <summary>A device id no Mac hands out: stands for "some other device" in these tests.</summary>
+    const uint OtherDevice = 0xFFFFFF00;
+
+    [Fact]
+    public void A_clip_left_with_no_queue_by_a_close_is_reopened_and_finishes_once()
+    {
+        // What a Play that lands while a device event's queue stop runs leaves behind: the clip loaded onto
+        // the closing queue, then the queue gone. The event must reopen it, or the line never finishes.
+        var silence = new short[Wav.SampleRate]; // 1 s of digital silence
+        int calls = 0;
+        using var done = new ManualResetEventSlim();
+        AudioOut.Play(silence, _ =>
+        {
+            Interlocked.Increment(ref calls);
+            done.Set();
+        });
+        Thread.Sleep(200);
+        Assert.True(AudioOut.CloseQueue());
+        Assert.False((bool)AudioOut.Telemetry()["open"]!);
+        Assert.True(AudioOut.ClipActive);
+
+        // Even a stale event (another device dying) heals the stranded clip.
+        Assert.Equal(AudioOut.DeviceActionReopen, AudioOut.HandleDeviceEvent(AudioOut.EventAliveChanged, OtherDevice));
+        Assert.True((bool)AudioOut.Telemetry()["open"]!);
+        Assert.True(done.Wait(TimeSpan.FromSeconds(5)), "the stranded clip never finished");
+        Thread.Sleep(200);
+        Assert.Equal(1, calls);
+    }
+
     [Theory]
     [InlineData(AudioOut.EventDefaultChanged, true, true, true, AudioOut.DeviceActionReopen)]
     [InlineData(AudioOut.EventDefaultChanged, true, true, false, AudioOut.DeviceActionClose)]
@@ -42,6 +71,7 @@ public class AudioOutDeviceTests
             done.Set();
         });
         Thread.Sleep(400);
+        AudioOut.queueDevice = OtherDevice; // the queue sits on a device that is no longer the default
         Assert.Equal(AudioOut.DeviceActionReopen, AudioOut.HandleDeviceEvent(AudioOut.EventDefaultChanged, 0));
         var t = AudioOut.Telemetry();
         Assert.Equal(reopensBefore + 1, (long)t["reopens"]!);
@@ -64,6 +94,15 @@ public class AudioOutDeviceTests
         Assert.True((bool)AudioOut.Telemetry()["open"]!);
         var events = (long)AudioOut.Telemetry()["device_events"]!;
 
+        // A "change" to the default the queue already plays on is stale and closes nothing.
+        Assert.Equal(AudioOut.DeviceActionNone, AudioOut.HandleDeviceEvent(AudioOut.EventDefaultChanged, 0));
+        Assert.True((bool)AudioOut.Telemetry()["open"]!);
+        // Another device dying is stale too.
+        Assert.Equal(AudioOut.DeviceActionNone, AudioOut.HandleDeviceEvent(AudioOut.EventAliveChanged, OtherDevice));
+        Assert.True((bool)AudioOut.Telemetry()["open"]!);
+        events += 2;
+
+        AudioOut.queueDevice = OtherDevice;
         Assert.Equal(AudioOut.DeviceActionClose, AudioOut.HandleDeviceEvent(AudioOut.EventDefaultChanged, 0));
         Assert.False((bool)AudioOut.Telemetry()["open"]!);
 

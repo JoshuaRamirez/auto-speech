@@ -72,6 +72,8 @@ public static unsafe class AudioOut
     /// <summary>Create and start the queue if it is not open. Throws InvalidOperationException on failure.</summary>
     public static void Open()
     {
+        // Read the default device before taking the lock: Core Audio calls stay off the callback's lock.
+        uint device = CurrentDefaultDevice();
         lock (Gate)
         {
             if (queue != 0)
@@ -106,6 +108,7 @@ public static unsafe class AudioOut
             }
 
             queue = q;
+            queueDevice = device;
             closing = false;
             if (wakePending && clip != null)
             {
@@ -249,7 +252,7 @@ public static unsafe class AudioOut
 
     /// <summary>Stop and dispose the open queue (if any). The clip, if one is loaded, stays loaded. Returns
     /// whether a queue was closed.</summary>
-    static bool CloseQueue()
+    internal static bool CloseQueue()
     {
         nint q;
         lock (Gate)
@@ -292,8 +295,14 @@ public static unsafe class AudioOut
     const uint SelDeviceIsAlive = 0x6C69766E; // 'livn' kAudioDevicePropertyDeviceIsAlive
     const uint ScopeGlobal = 0x676C6F62;      // 'glob'
 
+    // Device events run one at a time; the listener bookkeeping has its own lock so Core Audio calls never
+    // run under Gate, which the audio callback takes for every buffer.
+    static readonly Lock EventGate = new();
+    static readonly Lock ListenerGate = new();
     static bool systemListener;
     static uint aliveListenedDevice;
+    /// <summary>The device the open queue was created on (the default at open time); 0 when unknown.</summary>
+    internal static uint queueDevice;
     static long deviceEvents;
     static long reopens;
     static string? lastDeviceEvent;
@@ -318,7 +327,7 @@ public static unsafe class AudioOut
         if (!OperatingSystem.IsMacOS()) return;
         try
         {
-            lock (Gate)
+            lock (ListenerGate)
             {
                 if (!systemListener)
                 {
@@ -355,7 +364,15 @@ public static unsafe class AudioOut
                 if (evt is null) continue;
                 var device = objectId;
                 // Never act on Core Audio's notification thread: a synchronous queue stop from here can deadlock.
-                ThreadPool.UnsafeQueueUserWorkItem(static s => HandleDeviceEvent(s.evt, s.device), (evt, device), preferLocal: false);
+                // An escaped exception on a pool thread would end the daemon, so the work item catches everything.
+                ThreadPool.UnsafeQueueUserWorkItem(static s =>
+                {
+                    try { HandleDeviceEvent(s.evt, s.device); }
+                    catch (Exception e)
+                    {
+                        try { Daemon.Log($"audio: device event {s.evt} failed: {e}"); } catch { }
+                    }
+                }, (evt, device), preferLocal: false);
             }
         }
         catch (Exception e)
@@ -369,38 +386,51 @@ public static unsafe class AudioOut
     /// it with the queue closed, which makes no sound.</summary>
     public static string HandleDeviceEvent(string evt, uint device)
     {
+        // One event at a time: a Bluetooth disconnect sends both events, and the second must see the first's reopen.
+        lock (EventGate)
+            return HandleDeviceEventSerial(evt, device);
+    }
+
+    static string HandleDeviceEventSerial(string evt, uint device)
+    {
         bool alive = evt != EventAliveChanged || DeviceAlive(device);
-        bool open, active;
+        uint current = evt == EventDefaultChanged ? CurrentDefaultDevice() : 0;
+        bool open, active, relevant;
         lock (Gate)
         {
             deviceEvents++;
             lastDeviceEvent = evt;
             open = queue != 0;
             active = clip != null;
+            // Stale events change nothing: another device dying, or a "new" default the queue already plays on.
+            relevant = queueDevice == 0 || (evt == EventAliveChanged ? device == queueDevice : current != queueDevice);
         }
-        var action = DeviceAction(evt, alive, open, active);
-        Daemon.Log($"audio: device event {evt} device={device} alive={alive} default={DefaultDeviceName() ?? "none"} open={open} clip={active} action={action}");
-        if (action == DeviceActionNone)
+        var action = DeviceAction(evt, alive, open && relevant, active);
+        Daemon.Log($"audio: device event {evt} device={device} alive={alive} default={DefaultDeviceName() ?? "none"} open={open} clip={active} relevant={relevant} action={action}");
+        if (action != DeviceActionNone)
+            CloseQueue();
+
+        // Decide the reopen only now, under the lock: a Play that landed while the stop ran loaded its clip
+        // onto the closing queue and did not open one, so a clip with no queue is reopened here whatever the
+        // action was, or its line would never finish. A Play that already reopened leaves nothing to do.
+        bool reopen;
+        lock (Gate)
         {
-            EnsureDeviceListeners();
-            return action;
+            reopen = clip != null && queue == 0 && !closing;
+            if (reopen)
+            {
+                // Whatever sat in the dead queue's buffers was never heard: play it again from the last sample heard.
+                readPos = playedPos;
+                lastQueued = false;
+                gen++;
+                wakePending = true;
+            }
         }
-        CloseQueue();
-        if (action == DeviceActionReopen)
+        if (reopen)
         {
+            action = DeviceActionReopen;
             Action<long>? finished = null;
             long heard = 0;
-            lock (Gate)
-            {
-                if (clip != null)
-                {
-                    // Whatever sat in the dead queue's buffers was never heard: play it again from the last sample heard.
-                    readPos = playedPos;
-                    lastQueued = false;
-                    gen++;
-                    wakePending = true;
-                }
-            }
             try
             {
                 Open();
@@ -432,6 +462,14 @@ public static unsafe class AudioOut
         uint device = 0;
         uint size = sizeof(uint);
         return AudioObjectGetPropertyData(1, &address, 0, null, &size, &device) == 0 ? device : 0;
+    }
+
+    /// <summary>The default output device, or 0 when it cannot be read (not macOS, Core Audio missing).</summary>
+    static uint CurrentDefaultDevice()
+    {
+        if (!OperatingSystem.IsMacOS()) return 0;
+        try { return DefaultDeviceId(); }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { return 0; }
     }
 
     static bool DeviceAlive(uint device)

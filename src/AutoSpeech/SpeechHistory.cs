@@ -618,9 +618,10 @@ public static class SpeechHistory
     /// <summary>Archive rendered PCM (the daemon's played line) the same way <see cref="Archive"/> archives a WAV:
     /// under the history lock, the WAV written to a dot-.tmp and moved in, the sidecar (say markup stripped)
     /// written last, then eviction to <c>max_gb</c> in decimal GB. <paramref name="extra"/> keys are added to the
-    /// sidecar as they are (the daemon's heard_ms and cut_short). Null when the history is off or the disk
-    /// refused.</summary>
-    public static string? ArchivePcm(short[] pcm, JsonObject meta, JsonObject? extra = null)
+    /// sidecar as they are (the daemon's heard_ms and cut_short). <paramref name="maxGb"/>, when given, is the
+    /// caller's limit (the daemon's loaded settings); otherwise the history settings on disk. Null when the
+    /// history is off or the disk refused.</summary>
+    public static string? ArchivePcm(short[] pcm, JsonObject meta, double? maxGb = null, JsonObject? extra = null)
     {
         var settings = LoadSettings();
         if (!settings.Enabled) return null;
@@ -643,7 +644,7 @@ public static class SpeechHistory
                 var tmpJson = Path.Combine(dir, "." + stem + ".json.tmp");
                 File.WriteAllText(tmpJson, sidecar.ToJsonString(Indented) + "\n", new UTF8Encoding(false));
                 File.Move(tmpJson, Path.Combine(dir, stem + ".json"), overwrite: true);
-                PruneUnlocked(settings.MaxGb);
+                PruneUnlocked(maxGb ?? settings.MaxGb);
                 return dstWav;
             });
         }

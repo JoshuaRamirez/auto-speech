@@ -47,7 +47,7 @@ public static class History
             ["line_id"] = line.LineId,
         };
         var extra = new JsonObject { ["heard_ms"] = heardMs, ["cut_short"] = cutShort };
-        return SpeechHistory.ArchivePcm(pcm, meta, extra);
+        return SpeechHistory.ArchivePcm(pcm, meta, settings.MaxGb, extra);
     }
 
     /// <summary>The sidecars, newest first.</summary>
