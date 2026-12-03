@@ -34,6 +34,17 @@ public sealed class DaemonTests : IClassFixture<DaemonHarness>
     }
 
     [Fact]
+    public void Was_said_answers_over_the_socket_from_the_ledger()
+    {
+        var id = Id("said");
+        var r = d.Send(new JsonObject { ["action"] = "was_said", ["line_ids"] = new JsonArray(id), ["check_autoplay"] = false, ["past_deadline"] = true });
+        Assert.Equal("ok", (string?)r["status"]);
+        Assert.Equal("auto-speech", (string?)r["source"]);
+        Assert.Equal(WasItSaid.NeverPlayed, (string?)r["verdict"]); // no record of the line, and past the deadline
+        Assert.Equal("error", (string?)d.Send("was_said")["status"]);
+    }
+
+    [Fact]
     public void Speak_plays_to_done_and_writes_history()
     {
         var id = Id("speak");

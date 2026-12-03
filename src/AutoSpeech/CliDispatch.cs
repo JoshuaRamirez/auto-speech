@@ -39,6 +39,8 @@ public static class CliDispatch
                                 The lines held or set aside; add takes --text --source --at HH:MM --id
                                 --line-id --origin-file --session-id.
           queue [--json]        The lines waiting to be played, in the order they will play.
+          said --line-id ID [--line-id ID2...] [--session-id ID] [--past-deadline] [--json]
+                                Was it said: auto-speech's own verdict on a line and its clips.
           hook stop | narrator | bootstrap [--force]
                                 Claude Code lifecycle hooks.
           yield | sound-yield | speaker | history | doctor | update
@@ -76,6 +78,7 @@ public static class CliDispatch
             case "seek": return Seek(rest, stdout, stderr);
             case "missed": return MissedVerb(rest, stdout, stderr);
             case "queue": return Queue(rest, stdout, stderr);
+            case "said" or "was-it-said": return WasItSaid.Cli(rest, stdout, stderr);
             case "hook": return Hooks.Run(rest, stdin, stdout, stderr);
             case "autoplay": return ConfigCommands.Autoplay(rest, stdout, stderr);
             case "narrate": return ConfigCommands.Narrate(rest, stdout, stderr);
