@@ -174,22 +174,40 @@ public static class Doctor
                 ? new Check("daemon", Warn, $"process {pid} is alive but the socket does not answer")
                 : new Check("daemon", Warn, "not running (doctor never starts it; the next speak will)");
         }
-        var uptime = Files.Num(statusReply, "uptime_seconds");
-        var state = Files.Str(statusReply, "daemon_state");
+        // The fields Daemon.Status() emits (uptime_s, paused, playing, holding); the older Python names
+        // (uptime_seconds, stopped, daemon_state) are still read so a Python daemon is described too.
+        var uptime = Files.Num(statusReply, "uptime_s") ?? Files.Num(statusReply, "uptime_seconds");
+        var stopped = Files.Bool(statusReply, "paused") == true || Files.Bool(statusReply, "stopped") == true;
+        var state = Files.Str(statusReply, "daemon_state") ?? DaemonState(statusReply, stopped);
         var parts = new List<string> { "running" };
         if (pid is int p) parts.Add($"pid={p}");
         if (uptime is double u) parts.Add($"up {FormatDuration(u)}");
         if (!string.IsNullOrEmpty(state)) parts.Add($"state={state}");
-        if (Files.Bool(statusReply, "stopped") == true) parts.Add("stopped: nothing plays until play or resume");
-        return new Check("daemon", Files.Bool(statusReply, "stopped") == true ? Warn : Ok, string.Join(", ", parts));
+        if (stopped) parts.Add("paused: nothing plays until play or resume");
+        return new Check("daemon", stopped ? Warn : Ok, string.Join(", ", parts));
     }
+
+    /// <summary>The daemon's state from the C# status fields: paused, playing, holding or idle.</summary>
+    static string DaemonState(JsonObject statusReply, bool stopped)
+    {
+        if (stopped) return "paused";
+        if (IsPresent(statusReply["playing"])) return "playing";
+        if (IsPresent(statusReply["holding"])) return "holding";
+        return "idle";
+    }
+
+    static bool IsPresent(JsonNode? node) =>
+        node is not null && node.GetValueKind() is not (System.Text.Json.JsonValueKind.Null or System.Text.Json.JsonValueKind.False);
 
     public static Check QueueCheck(JsonObject? statusReply)
     {
         if (statusReply is null) return new Check("queue", Ok, "unknown (daemon not answering)");
-        var queued = (int)(Files.Num(statusReply, "queued") ?? 0);
-        var inFlight = statusReply["line_in_flight"] is JsonNode n && n.GetValueKind() != System.Text.Json.JsonValueKind.Null;
+        var queued = (int)(Files.Num(statusReply, "queue_depth") ?? Files.Num(statusReply, "queued") ?? 0);
+        var inFlight = IsPresent(statusReply["playing"]) || IsPresent(statusReply["line_in_flight"]);
+        var held = statusReply["holding"] is JsonObject h ? h : null;
         var detail = $"depth={queued}/{MaxQueueDepth}" + (inFlight ? ", a line is playing" : "");
+        if (held is not null && held["for"] is JsonArray holders && holders.Count > 0)
+            detail += ", held for " + string.Join(", ", holders.Select(x => x?.ToString() ?? "?"));
         return queued >= MaxQueueDepth
             ? new Check("queue", Warn, $"saturated ({detail}): dropping oldest")
             : new Check("queue", Ok, queued == 0 && !inFlight ? "idle" : detail);

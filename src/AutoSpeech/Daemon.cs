@@ -454,18 +454,18 @@ public static partial class Daemon
         return Ok("session_prompt", new JsonObject { ["stopped"] = stopped, ["purged"] = purged });
     }
 
+    /// <summary>Whether a "finished" clip ended before its end. A clip that plays out reports its whole length
+    /// (a seek to the end still plays to the last sample); only a lost output finishes it early. 100 ms of slack
+    /// covers rounding.</summary>
+    public static bool EndedShort(long heardMs, long durationMs) => heardMs + 100 < durationMs;
+
     static void StopCurrent(string reason, bool setAside = false)
     {
         if (_current is null) return;
         var line = _current;
         _current = null;
         var heard = AudioOut.StopClip();
-        // A line cut by an interrupt was not heard in full: it goes on the missed list to be played again.
-        var missedId = setAside && line.WavPath is null ? Missed.Put(line, Missed.MissedStatus, "cut short") : "";
-        Ledger.Dropped(line.LineId, reason, heard, missedId);
-        if (line.WavPath is null && Pcm.TryGetValue(line.LineId, out var pcm)) History.ExportLater(line, pcm, heard, cutShort: true);
-        Pcm.Remove(line.LineId);
-        Log($"{reason} {line.LineId} after {heard} ms");
+        CutShort(reason, setAside, line, heard);
     }
 
     static JsonObject? PlayingJson() => _current is null ? null : new JsonObject
@@ -511,6 +511,12 @@ public static partial class Daemon
         if (!ReferenceEquals(line, _current)) return;
         _current = null;
         _lastFinishedAt = Files.Now();
+        if (Pcm.TryGetValue(line.LineId, out var played) && EndedShort(heard, (long)(Wav.Seconds(played.Length) * 1000)))
+        {
+            // The output was lost mid-line (a reopen on a new device failed): not heard in full, so set aside.
+            CutShort("output lost", setAside: true, line, heard);
+            return;
+        }
         Ledger.Done(line.LineId, heard);
         if (!string.IsNullOrEmpty(line.MissedId)) Missed.Remove(line.MissedId);
         if (line.WavPath is null && Pcm.TryGetValue(line.LineId, out var pcm)) History.ExportLater(line, pcm, heard, cutShort: false);
@@ -554,10 +560,10 @@ public static partial class Daemon
         var head = ordered[0];
         if (head.Hold && head.Priority > 1)
         {
-            var holders = SafeWhoHolds();
+            var (holders, inMeeting) = YieldCheck();
             if (holders.Count > 0)
             {
-                if (SafeInMeeting())
+                if (inMeeting)
                 {
                     // In a meeting a line is never held: it is set aside at once for later.
                     Queue.Remove(head);
@@ -617,16 +623,21 @@ public static partial class Daemon
     public static string ReplyGroup(Line line) =>
         (line.SessionId ?? "") + "|" + System.Text.RegularExpressions.Regex.Replace(line.LineId, @"-c\d+$", "");
 
-    static List<string> SafeWhoHolds()
+    /// <summary>The gate's one question per tick: who holds speech and whether that is a meeting, both from a
+    /// single <see cref="SoundYield.Assess()"/> (one Core Audio read, native process lookups, no /bin/ps).
+    /// Fails open: an error holds nothing.</summary>
+    public static (List<string> Holders, bool InMeeting) YieldCheck()
     {
-        try { return SoundYield.WhoHolds(); }
-        catch (Exception e) { Log($"sound-yield check failed: {e.Message}"); return []; }
-    }
-
-    static bool SafeInMeeting()
-    {
-        try { return SoundYield.InMeeting(); }
-        catch (Exception e) { Log($"meeting check failed: {e.Message}"); return false; }
+        try
+        {
+            var a = SoundYield.Assess();
+            return (SoundYield.Holders(a), a.InMeeting);
+        }
+        catch (Exception e)
+        {
+            Log($"sound-yield check failed: {e.Message}");
+            return ([], false);
+        }
     }
 
     static bool SafeSelfAnnounced(Line line)
@@ -694,9 +705,23 @@ public static partial class Daemon
                 ? new JsonObject { ["for"] = new JsonArray(head.HeldFor.Select(h => (JsonNode?)h).ToArray()), ["since"] = head.HoldStartedAt }
                 : null,
             ["audio"] = AudioOut.Telemetry(),
+            ["yield"] = SoundYield.Telemetry(),
             ["replays_history"] = true,
             ["socket"] = Paths.Socket,
             ["state_dir"] = Paths.StateDir,
         });
+    }
+
+
+    /// <summary>Record a line that was not heard in full: dropped in the ledger with what was heard, exported to
+    /// the history as cut short, and (when <paramref name="setAside"/>) put on the missed list to be played again.</summary>
+    static void CutShort(string reason, bool setAside, Line line, long heard)
+    {
+        var missedId = setAside && line.WavPath is null ? Missed.Put(line, Missed.MissedStatus, "cut short") : "";
+        Ledger.Dropped(line.LineId, reason, heard, missedId);
+        if (line.WavPath is null && Pcm.TryGetValue(line.LineId, out var pcm))
+            History.ExportLater(line, pcm, heard, cutShort: true);
+        Pcm.Remove(line.LineId);
+        Log($"{reason} {line.LineId} after {heard} ms");
     }
 }

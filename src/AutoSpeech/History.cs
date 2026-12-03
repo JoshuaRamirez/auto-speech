@@ -1,5 +1,4 @@
-using System.Globalization;
-using System.Text.Json.Nodes;
+﻿using System.Text.Json.Nodes;
 
 namespace AutoSpeech;
 
@@ -12,14 +11,9 @@ public static class History
 
     public static Settings Load()
     {
-        var t = Toml.Load(Paths.ConfigFile("history.toml"));
-        return new Settings(
-            t.GetBool("history", "enabled") ?? true,
-            t.GetNumber("history", "max_gb") ?? 20,
-            (int)(t.GetNumber("history", "keep") ?? 200),
-            t.GetBool("history", "player") ?? false,
-            t.GetNumber("history", "rate") ?? 1,
-            t.GetBool("history", "show_list") ?? false);
+        // One reader of history.toml: SpeechHistory's (it honours $AUTO_SPEECH_HISTORY_CONFIG and checks values).
+        var s = SpeechHistory.LoadSettings();
+        return new Settings(s.Enabled, s.MaxGb, s.Keep, s.Player, s.Rate, s.ShowList);
     }
 
     /// <summary>Export on a worker thread so the daemon's actor never waits on the disk.</summary>
@@ -34,94 +28,33 @@ public static class History
         });
     }
 
-    public static string Export(Line line, short[] pcm, long heardMs, bool cutShort, Settings settings)
+    /// <summary>Archive a played line through <see cref="SpeechHistory"/>, the one writer of the history: say's
+    /// [[rate N]] / [[slnc N]] markup stripped from the text, eviction in decimal GB (1 GB = 10^9 bytes) and the
+    /// history lock held, exactly as <c>speak</c> and the hooks archive. Null when the history is off or the
+    /// disk refused.</summary>
+    public static string? Export(Line line, short[] pcm, long heardMs, bool cutShort, Settings settings)
     {
-        var now = DateTime.Now;
-        var id = Guid.NewGuid().ToString("N")[..8];
-        // File names carry UTC time (as the Python wrote them) so they sort in spoken order; spoken_at stays local.
-        var stem = $"{now.ToUniversalTime():yyyyMMdd-HHmmss-fff}-{id}";
-        Directory.CreateDirectory(Paths.HistoryDir);
-        var wav = Path.Combine(Paths.HistoryDir, stem + ".wav");
-        Wav.WriteMono(wav, pcm);
-        var duration = Math.Round(Wav.Seconds(pcm.Length), 3);
-        var spoken = line.Spoken ?? line.Text;
-        var sidecar = new JsonObject
+        if (!settings.Enabled) return null;
+        var meta = new JsonObject
         {
-            ["version"] = 1,
-            ["id"] = id,
-            ["text"] = spoken,
-            ["spoken_at"] = now.ToString("yyyy-MM-ddTHH:mm:ss.fff", CultureInfo.InvariantCulture),
-            ["spoken_at_epoch"] = Math.Round(new DateTimeOffset(now).ToUnixTimeMilliseconds() / 1000.0, 3),
-            ["sender"] = new JsonObject { ["session_id"] = line.SessionId, ["name"] = line.Sender },
+            ["text"] = line.Spoken ?? line.Text,
+            ["session_id"] = line.SessionId,
+            ["sender"] = line.Sender,
             ["priority"] = line.Priority,
-            ["priority_name"] = Line.PriorityName(line.Priority),
-            ["duration_seconds"] = duration,
-            ["heard_ms"] = heardMs,
-            ["cut_short"] = cutShort,
-            ["word_timings"] = WordTimings(spoken, duration),
-            ["wav"] = stem + ".wav",
             ["voice_id"] = "system",
             ["speed"] = 1.0,
-            ["source_hash"] = null,
             ["origin_file"] = line.OriginFile,
             ["line_id"] = line.LineId,
         };
-        Files.WriteJson(Path.Combine(Paths.HistoryDir, stem + ".json"), sidecar);
-        Prune(settings.MaxGb);
-        return wav;
-    }
-
-    /// <summary>Estimated word timings: word length in characters plus a pause after commas and
-    /// sentence ends, spread over the clip's duration (markers like [[slnc 500]] are skipped).</summary>
-    public static JsonObject WordTimings(string text, double duration)
-    {
-        var words = System.Text.RegularExpressions.Regex.Replace(text, @"\[\[[^\]]*\]\]", " ")
-            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        var weights = words.Select(w => (double)w.Length).ToArray();
-        var pauses = words.Select(w => w.EndsWith('.') || w.EndsWith('?') || w.EndsWith('!') ? 3.0 : w.EndsWith(',') || w.EndsWith(';') || w.EndsWith(':') ? 1.5 : 0.0).ToArray();
-        var total = weights.Sum() + pauses.Sum();
-        var arr = new JsonArray();
-        var t = 0.0;
-        for (var i = 0; i < words.Length && total > 0; i++)
-        {
-            var start = t;
-            t += weights[i] / total * duration;
-            arr.Add((JsonNode)new JsonObject { ["w"] = words[i], ["start"] = Math.Round(start, 3), ["end"] = Math.Round(t, 3) });
-            t += pauses[i] / total * duration;
-        }
-        return new JsonObject
-        {
-            ["source"] = "estimate",
-            ["method"] = "word length in characters, plus a pause after commas and sentence ends, spread over the clip's duration",
-            ["words"] = arr,
-        };
-    }
-
-    /// <summary>Delete the oldest WAV+sidecar pairs until the folder is under max_gb.</summary>
-    public static int Prune(double maxGb)
-    {
-        if (!Directory.Exists(Paths.HistoryDir) || maxGb <= 0) return 0;
-        var limit = (long)(maxGb * 1024 * 1024 * 1024);
-        var files = new DirectoryInfo(Paths.HistoryDir).GetFiles().OrderBy(f => f.Name).ToList();
-        var size = files.Sum(f => f.Length);
-        var removed = 0;
-        foreach (var f in files.Where(f => f.Extension == ".wav"))
-        {
-            if (size <= limit) break;
-            var side = Path.ChangeExtension(f.FullName, ".json");
-            size -= f.Length;
-            f.Delete();
-            if (File.Exists(side)) { size -= new FileInfo(side).Length; File.Delete(side); }
-            removed++;
-        }
-        return removed;
+        var extra = new JsonObject { ["heard_ms"] = heardMs, ["cut_short"] = cutShort };
+        return SpeechHistory.ArchivePcm(pcm, meta, settings.MaxGb, extra);
     }
 
     /// <summary>The sidecars, newest first.</summary>
     public static List<(string SidecarPath, JsonObject Sidecar)> List(int limit)
     {
-        if (!Directory.Exists(Paths.HistoryDir)) return [];
-        return Directory.EnumerateFiles(Paths.HistoryDir, "*.json")
+        if (!Directory.Exists(SpeechHistory.Dir)) return [];
+        return Directory.EnumerateFiles(SpeechHistory.Dir, "*.json")
             .OrderByDescending(Path.GetFileName, StringComparer.Ordinal)
             .Take(limit)
             .Select(p => (p, Files.ReadJson(p) as JsonObject))
@@ -137,11 +70,11 @@ public static class History
         if (int.TryParse(key, out var ordinal) && ordinal >= 1 && ordinal <= all.Count && key.Length < 6)
         {
             var (p, s) = all[ordinal - 1];
-            return (Path.Combine(Paths.HistoryDir, Files.Str(s, "wav") ?? ""), Files.Str(s, "text") ?? "");
+            return (Path.Combine(SpeechHistory.Dir, Files.Str(s, "wav") ?? ""), Files.Str(s, "text") ?? "");
         }
         foreach (var (_, s) in all)
             if (Files.Str(s, "id") == key || Files.Str(s, "line_id") == key)
-                return (Path.Combine(Paths.HistoryDir, Files.Str(s, "wav") ?? ""), Files.Str(s, "text") ?? "");
+                return (Path.Combine(SpeechHistory.Dir, Files.Str(s, "wav") ?? ""), Files.Str(s, "text") ?? "");
         return null;
     }
 }
