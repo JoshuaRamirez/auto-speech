@@ -9,6 +9,14 @@ public class AudioOutDeviceTests
     /// <summary>A device id no Mac hands out: stands for "some other device" in these tests.</summary>
     const uint OtherDevice = 0xFFFFFF00;
 
+    [Theory]
+    [InlineData(1500, 1500, false)] // played out
+    [InlineData(1450, 1500, false)] // rounding slack
+    [InlineData(600, 1500, true)]   // output lost mid-line: set aside, not recorded as heard in full
+    [InlineData(0, 1500, true)]
+    public void A_finish_short_of_the_clip_counts_as_cut_short(long heard, long duration, bool expected) =>
+        Assert.Equal(expected, Daemon.EndedShort(heard, duration));
+
     [Fact]
     public void A_clip_left_with_no_queue_by_a_close_is_reopened_and_finishes_once()
     {
