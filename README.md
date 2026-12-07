@@ -41,6 +41,23 @@ bash setup/install-plugin.sh --with-extras   # + 15 extra slash commands
 Every script is idempotent — safe to re-run. Step 4 is what makes the
 headline feature work: without the Stop hook, nothing plays at end of turn.
 
+### As a Claude Code plugin (2026-12-07)
+
+The repository is its own plugin marketplace. Installed as a plugin, auto-speech
+brings its MCP server (`auto-speech mcp`), its slash commands and its own
+end-of-turn hook (`plugin/hooks/hooks.json`: Stop runs `auto-speech hook stop`,
+SessionStart runs `auto-speech hook bootstrap`), with nothing else in the path:
+
+```bash
+claude plugin marketplace add ~/Developer/auto-speech
+claude plugin install auto-speech@auto-speech
+```
+
+or, from inside Claude Code: `/plugin install auto-speech --marketplace JoshuaRamirez/auto-speech`.
+The hooks and the MCP server call `~/.local/bin/auto-speech` (the trampoline
+`setup/install_csharp.sh` links), because Claude copies a plugin into its own cache;
+with no binary there they do nothing. Autoplay stays per-session opt-in.
+
 ## Commands
 
 The default install exposes 8 curated commands:

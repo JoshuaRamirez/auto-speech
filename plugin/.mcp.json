@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "auto-speech": {
-      "command": "${CLAUDE_PLUGIN_ROOT}/../bin/auto-speech",
+      "command": "${HOME}/.local/bin/auto-speech",
       "args": ["mcp"]
     }
   }
