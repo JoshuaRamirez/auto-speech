@@ -1,0 +1,12 @@
+{
+  "name": "auto-speech",
+  "owner": { "name": "Joshua Ramirez" },
+  "description": "auto-speech as a standalone Claude Code plugin: its MCP server, its slash commands and its own end-of-turn speech hook.",
+  "plugins": [
+    {
+      "name": "auto-speech",
+      "source": "./plugin",
+      "description": "Speak Claude Code responses aloud at the end of each turn, with narration and playback control (MCP server auto-speech mcp)."
+    }
+  ]
+}

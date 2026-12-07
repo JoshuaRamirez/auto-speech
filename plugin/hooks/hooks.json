@@ -1,0 +1,27 @@
+{
+  "description": "auto-speech's own end-of-turn speech: the Stop hook says the reply for enrolled sessions; SessionStart wakes the daemon. Runs through ~/.local/bin/auto-speech (the plugin is copied into Claude's plugin cache, so no path is taken relative to the plugin). Fails open when auto-speech is not installed.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "b=\"$HOME/.local/bin/auto-speech\"; [ -x \"$b\" ] || exit 0; exec \"$b\" hook bootstrap",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "b=\"$HOME/.local/bin/auto-speech\"; [ -x \"$b\" ] || exit 0; exec \"$b\" hook stop",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

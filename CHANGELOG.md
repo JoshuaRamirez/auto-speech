@@ -9,6 +9,15 @@ The Chrome extension under `chrome-extension/` is versioned independently
 
 ## [Unreleased]
 
+### Added
+- **auto-speech is its own Claude Code plugin, end-of-turn hook included (2026-12-07).**
+  His words: "i want to keep that as a claude plugin mcp server thing only for now, and not
+  integrate it any further into the desk". The repository root is now a plugin marketplace
+  (`.claude-plugin/marketplace.json`); the plugin gains `hooks/hooks.json` (Stop runs
+  `auto-speech hook stop`, SessionStart runs `auto-speech hook bootstrap`), and its
+  `.mcp.json` calls `~/.local/bin/auto-speech` so it works from Claude's plugin cache.
+  Plugin version 0.2.0.
+
 ### Fixed
 - **Lines queue and play whole again (2026-12-01).** His 11:52: "your audio
   things via autospeech aren't queuing, they're interrupting ... also the
