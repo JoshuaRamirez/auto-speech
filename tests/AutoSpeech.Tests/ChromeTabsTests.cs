@@ -107,6 +107,49 @@ public sealed class ChromeTabsTests : IDisposable
     }
 
     [Fact]
+    public void OpenTabUrls_survives_a_length_that_would_overflow()
+    {
+        // An UpdateTabNavigation whose URL length is near int.MaxValue: skipped, not thrown.
+        var payload = new byte[20];
+        BitConverter.GetBytes(16).CopyTo(payload, 0);
+        BitConverter.GetBytes(1).CopyTo(payload, 4);
+        BitConverter.GetBytes(0).CopyTo(payload, 8);
+        BitConverter.GetBytes(int.MaxValue - 8).CopyTo(payload, 12);
+        var bytes = "SNSS"u8.ToArray().Concat(BitConverter.GetBytes(3))
+            .Concat(BitConverter.GetBytes((ushort)(payload.Length + 1))).Append((byte)6).Concat(payload).ToArray();
+        Assert.Empty(ChromeTabs.OpenTabUrls(bytes));
+    }
+
+    [Fact]
+    public void An_encrypted_or_corrupt_session_file_is_unknown_so_the_mic_still_counts_as_a_meeting()
+    {
+        var sessions = Path.Combine(_root, "Default", "Sessions");
+        Directory.CreateDirectory(sessions);
+        var encrypted = new Snss().Navigate(1, 0, "https://chatgpt.com/").Bytes();
+        BitConverter.GetBytes(4).CopyTo(encrypted, 4); // version 4: encrypted
+        File.WriteAllBytes(Path.Combine(sessions, "Session_1"), encrypted);
+        Assert.Throws<InvalidDataException>(() => ChromeTabs.OpenTabUrls(encrypted));
+        Assert.Null(ChromeTabs.MeetingTabHost(Sites, _root));
+    }
+
+    [Fact]
+    public void MeetingTabHost_parses_a_file_again_only_once_it_changes()
+    {
+        var sessions = Path.Combine(_root, "Default", "Sessions");
+        Directory.CreateDirectory(sessions);
+        var file = Path.Combine(sessions, "Session_1");
+        File.WriteAllBytes(file, new Snss().Navigate(1, 0, "https://chatgpt.com/").Bytes());
+        var before = ChromeTabs.Reads;
+        Assert.Equal("", ChromeTabs.MeetingTabHost(Sites, _root));
+        Assert.Equal("", ChromeTabs.MeetingTabHost(Sites, _root));
+        Assert.Equal(before + 1, ChromeTabs.Reads);
+
+        File.WriteAllBytes(file, new Snss().Navigate(1, 0, "https://chatgpt.com/").Navigate(2, 0, "https://zoom.us/j/9").Bytes());
+        Assert.Equal("zoom.us", ChromeTabs.MeetingTabHost(Sites, _root));
+        Assert.Equal(before + 2, ChromeTabs.Reads);
+    }
+
+    [Fact]
     public void MeetingTabHost_is_unknown_without_chrome_data()
     {
         Assert.Null(ChromeTabs.MeetingTabHost(Sites, Path.Combine(_root, "missing")));

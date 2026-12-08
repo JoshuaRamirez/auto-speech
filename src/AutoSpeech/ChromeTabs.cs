@@ -37,6 +37,9 @@ public static class ChromeTabs
     {
         var urls = new List<string>();
         if (data.Length < 8 || !data[..4].SequenceEqual("SNSS"u8)) return urls;
+        // Versions 1 and 3 are plain; 2 and 4 are encrypted and would read as noise.
+        int version = BinaryPrimitives.ReadInt32LittleEndian(data[4..]);
+        if (version is not (1 or 3)) throw new InvalidDataException($"session file version {version} is not readable");
         var navigations = new Dictionary<int, Dictionary<int, string>>();
         var selected = new Dictionary<int, int>();
         var tabWindow = new Dictionary<int, int>();
@@ -59,7 +62,7 @@ public static class ChromeTabs
                         int tab = BinaryPrimitives.ReadInt32LittleEndian(payload[4..]);
                         int index = BinaryPrimitives.ReadInt32LittleEndian(payload[8..]);
                         int len = BinaryPrimitives.ReadInt32LittleEndian(payload[12..]);
-                        if (len < 0 || 16 + len > payload.Length) break;
+                        if (len < 0 || len > payload.Length - 16) break;
                         if (!navigations.TryGetValue(tab, out var byIndex)) navigations[tab] = byIndex = [];
                         byIndex[index] = Encoding.UTF8.GetString(payload.Slice(16, len));
                         closedTabs.Remove(tab);
@@ -116,25 +119,41 @@ public static class ChromeTabs
                 var newest = new DirectoryInfo(sessions).EnumerateFiles("Session_*")
                     .OrderByDescending(f => f.LastWriteTimeUtc).FirstOrDefault();
                 if (newest is null) continue;
-                byte[] bytes;
-                using (var fs = new FileStream(newest.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                using (var ms = new MemoryStream())
-                {
-                    fs.CopyTo(ms);
-                    bytes = ms.ToArray();
-                }
                 readAny = true;
-                Interlocked.Increment(ref _reads);
-                foreach (var url in OpenTabUrls(bytes))
+                foreach (var url in CachedOpenTabUrls(newest))
                     if (IsMeetingUrl(url, siteList))
                         return new Uri(url).Host;
             }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        catch (Exception)
         {
-            // A profile that could not be read might hold the meeting tab: unknown, so the old rule stands.
+            // Anything unreadable (a locked or torn file, an encrypted or corrupt one) might hold the meeting tab:
+            // unknown, so the old rule stands and Chrome's microphone counts as a meeting.
             return null;
         }
         return readAny ? "" : null;
+    }
+
+    // The gate asks twice a second while Chrome has the microphone: a file is parsed again only once it changes.
+    static readonly Lock CacheGate = new();
+    static readonly Dictionary<string, (long Length, DateTime Written, List<string> Urls)> Cache = [];
+
+    static List<string> CachedOpenTabUrls(FileInfo file)
+    {
+        lock (CacheGate)
+        {
+            if (Cache.TryGetValue(file.FullName, out var hit) && hit.Length == file.Length && hit.Written == file.LastWriteTimeUtc)
+                return hit.Urls;
+        }
+        byte[] bytes;
+        using (var fs = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        {
+            bytes = new byte[fs.Length];
+            fs.ReadExactly(bytes);
+        }
+        Interlocked.Increment(ref _reads);
+        var urls = OpenTabUrls(bytes);
+        lock (CacheGate) Cache[file.FullName] = (file.Length, file.LastWriteTimeUtc, urls);
+        return urls;
     }
 }

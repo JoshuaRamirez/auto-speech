@@ -63,7 +63,7 @@ public static class SoundYield
     [
         "meet.google.com", "teams.microsoft.com", "teams.live.com", "teams.cloud.microsoft", "zoom.us", "zoom.com",
         "webex.com", "whereby.com", "meet.jit.si", "gotomeeting.com", "goto.com", "bluejeans.com", "chime.aws",
-        "around.co", "meet.around.co",
+        "around.co", "facetime.apple.com", "teams.microsoft.us", "zoomgov.com",
     ];
     public const bool DefaultMeetingSummary = true;
     public const int DefaultMeetingMinutes = 60;
@@ -617,6 +617,7 @@ public static class SoundYield
             ["assess_last_ms"] = Math.Round(TimeSpan.FromTicks(Interlocked.Read(ref _lastAssessTicks)).TotalMilliseconds, 3),
             ["process_lookups"] = ProcessLookups,
             ["ps_forks"] = PsForks,
+            ["chrome_tab_reads"] = ChromeTabs.Reads,
         };
     }
 
@@ -1034,6 +1035,7 @@ public static class SoundYield
             $"longest hold: {G(s.MaxWaitSeconds)} s, then set aside as missed (auto-speech missed)",
             $"meeting hold: {meeting}",
             $"meeting apps (an open microphone here is a meeting): {meetingApps}",
+            $"meeting sites (Chrome's microphone is a meeting only while a tab is on one): {(s.MeetingSites.Length > 0 ? string.Join(", ", s.MeetingSites) : "none")}",
             $"after a meeting: {(s.MeetingSummary ? "one spoken line says how many lines were missed" : "no summary line")}",
             $"config: {where}",
         };
