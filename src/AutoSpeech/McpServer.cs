@@ -1,5 +1,4 @@
-﻿using System.Diagnostics;
-using System.Globalization;
+﻿using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -415,44 +414,16 @@ public static class McpServer
     static string? Rewrite(string source, string mode, string size)
     {
         var prompt = RewritePrompt(mode, size).Replace("{SOURCE}", source.Trim());
-        try
-        {
-            var psi = new ProcessStartInfo("claude")
-            {
-                UseShellExecute = false,
-                RedirectStandardInput = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
-            foreach (var arg in new[] { "-p", "--output-format", "text", "--allowed-tools", "" }) psi.ArgumentList.Add(arg);
-            psi.Environment.Remove("CLAUDE_CODE_SESSION_ID");
-            psi.Environment.Remove("CLAUDE_SESSION_ID");
-            psi.Environment["AUTO_SPEECH_SUPPRESS_HOOKS"] = "1";
-            using var process = Process.Start(psi);
-            if (process is null) return null;
-            var stdout = process.StandardOutput.ReadToEndAsync();
-            _ = process.StandardError.ReadToEndAsync();
-            process.StandardInput.Write(prompt);
-            process.StandardInput.Close();
-            if (!process.WaitForExit(90_000))
-            {
-                process.Kill(entireProcessTree: true);
-                Console.Error.WriteLine($"[{ServerName}] rewrite timed out; speaking the raw turn");
-                return null;
-            }
-            var text = stdout.Result.Trim();
-            return process.ExitCode == 0 && text.Length > 0 ? text : null;
-        }
-        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
-        {
-            Console.Error.WriteLine($"[{ServerName}] rewrite failed ({e.Message}); speaking the raw turn");
-            return null;
-        }
+        // The user's named style (style_skill / style_file in autoplay.toml), when one is set.
+        var style = StyleSkill.Configured(Console.Error);
+        var text = style is null ? StyleSkill.Model(prompt, null) : StyleSkill.Rewrite(style, prompt).Text;
+        if (text is null) Console.Error.WriteLine($"[{ServerName}] rewrite failed or timed out; speaking the raw turn");
+        return text;
     }
 
     /// <summary>The rewrite prompt file for the mode and size, looked for in $AUTO_SPEECH_PROMPTS_DIR, the
     /// config folder's prompts/, and prompts/ beside the executable; a short built-in prompt otherwise.</summary>
-    static string RewritePrompt(string mode, string size)
+    public static string RewritePrompt(string mode, string size)
     {
         var file = mode == "verbatim" ? "audio_rewrite_prompt.txt" : $"audio_summary_{size}_prompt.txt";
         var dirs = new[] { Paths.Env("AUTO_SPEECH_PROMPTS_DIR"), Path.Combine(Paths.ConfigDir, "prompts"), Path.Combine(AppContext.BaseDirectory, "prompts") };

@@ -103,7 +103,12 @@ public static class ConfigCommands
                 stderr.WriteLine($"autoplay-mode: unknown value {value} (expected raw | verbatim | small | medium | large)");
                 return CliDispatch.ExitInvalidInput;
         }
-        Files.WriteAtomic(file, $"[autoplay]\nmode = \"{newMode}\"\nsummary_size = \"{newSize}\"\n");
+        // Keep every other key (style_skill, bypass_llm, ...): only mode and summary_size change.
+        var doc = Toml.Load(file);
+        var section = doc.Section("autoplay");
+        section["mode"] = newMode;
+        section["summary_size"] = newSize;
+        Toml.Save(file, doc);
         stdout.WriteLine($"wrote {file}: mode={newMode} summary_size={newSize}");
         return CliDispatch.ExitOk;
     }

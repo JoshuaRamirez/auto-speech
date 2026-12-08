@@ -18,6 +18,11 @@ public sealed class CliTestEnv : IDisposable
         "CLAUDE_SESSION_ID",
         "AUTO_SPEECH_SUPPRESS_HOOKS",
         "AUTO_SPEECH_AUTOPLAY_MODE",
+        "AUTO_SPEECH_AUTOPLAY_CONFIG",
+        "AUTO_SPEECH_STYLE_SKILL",
+        "AUTO_SPEECH_STYLE_FILE",
+        "AUTO_SPEECH_SKILL_DIRS",
+        "CLAUDE_CONFIG_DIR",
     ];
 
     readonly Dictionary<string, string?> _saved = new();

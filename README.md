@@ -108,6 +108,31 @@ The read shape is set via `/auto-speech-autoplay-mode` (or
 | `medium` | 3-5 sentence summary | balanced |
 | `large` | 6-10 sentence summary, preserves nuance | long technical replies |
 
+### A spoken style of your own (`style_skill`, `style_file`)
+
+Each user can name the style their end-of-turn speech should follow. Nothing is built in: with no
+setting, autoplay says the cleaned words exactly as before. In `~/.config/auto-speech/autoplay.toml`:
+
+```toml
+[autoplay]
+style_skill = "audio-explanations"      # any skill name, or "plugin:skill"
+style_check_args = "--mode short-spoken" # optional: extra arguments for the skill's checker
+# style_file = "~/.config/auto-speech/my-style.txt"  # optional: plain-text style, alone or added
+# style_model = "sonnet"                 # optional: model for the rewrite
+```
+
+- The skill is found in `$AUTO_SPEECH_SKILL_DIRS`, `~/.claude/skills/<name>/SKILL.md`,
+  `$CLAUDE_CONFIG_DIR/skills`, then installed plugins' skills. A name not found is reported in the
+  styled log and the turn is said plain.
+- The rewrite (`claude -p`, in a scratch folder with local settings only, so no hooks run for it)
+  applies the skill's instructions to the turn. If the skill ships a checker (front matter
+  `checker: <path>`, or its one `scripts/check_*` file), the rewrite is checked; a rejected one is
+  written once more with the checker's words.
+- The Stop hook hands the turn to a detached `auto-speech hook stop-styled` worker and returns at
+  once. The styled words go out on the turn's own line id; if the rewrite fails, the plain words do.
+  Its log is `/tmp/auto-speech-styled.log`. `mode = "raw"` never rewrites.
+- The `autoplay_turn` MCP tool's rewrite applies the same style.
+
 ## MCP server: `speak`
 
 A stdio MCP server whose first tool, `speak(text)`, says the words it
