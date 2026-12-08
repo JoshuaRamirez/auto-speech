@@ -192,12 +192,64 @@ public sealed class SoundYieldTests
     }
 
     [Fact]
-    public void Classify_ChromeAlwaysHoldsEvenWhenExcepted()
+    public void Classify_ExceptionsWinOverChromesAlwaysHold()
     {
-        var s = new SoundYield.Settings { Exceptions = ["com.google.Chrome"], Players = [] };
-        var a = SoundYield.Classify(s, [new(7, "com.google.Chrome.helper")], NoTable, 1, null, null);
-        Assert.True(a.Hold);
-        Assert.Single(a.Blockers);
+        // On the exception list: Chrome's sound does not hold.
+        var excepted = new SoundYield.Settings { Exceptions = ["com.google.Chrome"], Players = [] };
+        var a = SoundYield.Classify(excepted, [new(7, "com.google.Chrome.helper")], NoTable, 1, null, null);
+        Assert.False(a.Hold);
+        Assert.Single(a.Excepted);
+        Assert.Empty(a.Blockers);
+
+        // Not on it: Chrome still always holds, even off the players list.
+        var notExcepted = new SoundYield.Settings { Exceptions = [], Players = [] };
+        var b = SoundYield.Classify(notExcepted, [new(7, "com.google.Chrome.helper")], NoTable, 1, null, null);
+        Assert.True(b.Hold);
+        Assert.Equal(SoundYield.ReasonSound, b.Reason);
+        Assert.Single(b.Blockers);
+    }
+
+    [Theory]
+    [InlineData("teams.cloud.microsoft", true)] // a tab on a meeting site: a call
+    [InlineData(null, true)]                    // tabs unreadable: the safe side, as before
+    [InlineData("", false)]                     // no meeting tab: dictation or a voice chat, not a meeting
+    public void Classify_ChromeMicIsAMeetingOnlyWithAMeetingTab(string? tabHost, bool meeting)
+    {
+        var s = new SoundYield.Settings { Exceptions = ["com.google.Chrome"] };
+        SoundYield.AudioProcess[] playing = [new(7, "com.google.Chrome.helper", "Google Chrome Helper", RunningOutput: true, RunningInput: true)];
+        var a = SoundYield.Classify(s, playing, NoTable, 1, null, null, tabHost);
+        Assert.Equal(meeting, a.InMeeting);
+        Assert.Equal(meeting, a.Hold); // not a meeting and on the exception list: speech plays
+        if (!meeting) Assert.Single(a.Excepted);
+    }
+
+    [Fact]
+    public void Classify_ChromeMicWithoutMeetingTabAndNoOutputIsJustTheMic()
+    {
+        var a = SoundYield.Classify(new SoundYield.Settings(),
+            [new(7, "com.google.Chrome.helper", "Google Chrome Helper", RunningOutput: false, RunningInput: true)], NoTable, 1, null, null, "");
+        Assert.False(a.Hold);
+        Assert.Single(a.Mic);
+        Assert.Contains("no tab is on a meeting site", SoundYield.FormatAssessment(a, 0));
+    }
+
+    [Fact]
+    public void Classify_OtherMeetingAppsIgnoreTheChromeTabCheck()
+    {
+        // Zoom's own app with the microphone is a meeting whatever Chrome's tabs show.
+        var a = SoundYield.Classify(new SoundYield.Settings(), [new(5, "us.zoom.xos", "zoom", true, true)], NoTable, 1, null, null, "");
+        Assert.True(a.InMeeting);
+    }
+
+    [Fact]
+    public void MeetingSites_ReadAndWrittenInTheSettingsFile()
+    {
+        var section = new Dictionary<string, object> { ["meeting_sites"] = new List<string> { "meet.example.org" } };
+        var s = SoundYield.FromSection(section);
+        Assert.Empty(s.Problems);
+        Assert.Equal(["meet.example.org"], s.MeetingSites);
+        Assert.Contains("meeting_sites = [\"meet.example.org\"]", SoundYield.ToToml(s));
+        Assert.Contains("teams.microsoft.com", new SoundYield.Settings().MeetingSites);
     }
 
     [Fact]
