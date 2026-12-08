@@ -41,7 +41,8 @@ public static class SoundYield
         "com.openai.chat", "com.anthropic.claudefordesktop",
     ];
 
-    /// <summary>Apps whose sound always holds speech, whatever the players and exception lists say.</summary>
+    /// <summary>Apps whose sound holds speech whatever the players list says. His exceptions list still wins:
+    /// an app here that he lists as an exception does not hold.</summary>
     public static readonly string[] AlwaysHoldApps = ["com.google.Chrome"];
 
     public const bool DefaultMeetingHold = true;
@@ -51,6 +52,18 @@ public static class SoundYield
         "com.apple.Safari", "com.apple.WebKit.GPU", "company.thebrowser.Browser", "com.microsoft.edgemac",
         "org.mozilla.firefox", "org.mozilla.plugincontainer", "com.brave.Browser", "com.tinyspeck.slackmacgap",
         "com.cisco.webexmeetingsapp", "com.webex.meetingmanager", "com.hnc.Discord",
+    ];
+    /// <summary>Browsers whose open tabs the gate can read (<see cref="ChromeTabs"/>): their microphone counts as a
+    /// meeting only while a tab is on one of the meeting sites, not for dictation or a voice chat.</summary>
+    public static readonly string[] TabCheckedApps = ["com.google.Chrome"];
+
+    /// <summary>Sites that hold calls: a Chrome tab on one of these (or a subdomain) makes Chrome's microphone a
+    /// meeting.</summary>
+    public static readonly string[] DefaultMeetingSites =
+    [
+        "meet.google.com", "teams.microsoft.com", "teams.live.com", "teams.cloud.microsoft", "zoom.us", "zoom.com",
+        "webex.com", "whereby.com", "meet.jit.si", "gotomeeting.com", "goto.com", "bluejeans.com", "chime.aws",
+        "around.co", "facetime.apple.com", "teams.microsoft.us", "zoomgov.com",
     ];
     public const bool DefaultMeetingSummary = true;
     public const int DefaultMeetingMinutes = 60;
@@ -75,7 +88,7 @@ public static class SoundYield
     static readonly string[] Known =
     [
         "enabled", "exceptions", "hold_for", "players", "max_wait_seconds", "poll_seconds",
-        "meeting_hold", "meeting_apps", "meeting_summary",
+        "meeting_hold", "meeting_apps", "meeting_sites", "meeting_summary",
     ];
 
     // ------------------------------------------------------------------ data
@@ -91,6 +104,7 @@ public static class SoundYield
         public double PollSeconds { get; init; } = DefaultPollSeconds;
         public bool MeetingHold { get; init; } = DefaultMeetingHold;
         public string[] MeetingApps { get; init; } = DefaultMeetingApps;
+        public string[] MeetingSites { get; init; } = DefaultMeetingSites;
         public bool MeetingSummary { get; init; } = DefaultMeetingSummary;
         public string? ConfigPath { get; init; }
         public string[] Problems { get; init; } = [];
@@ -115,6 +129,8 @@ public static class SoundYield
         public List<AudioProcess> Meeting { get; } = [];
         public List<AudioProcess> Mic { get; } = [];
         public MeetingState? ManualMeeting { get; set; }
+        /// <summary>The meeting site open in Chrome ("" none, null not checked or unreadable).</summary>
+        public string? MeetingTab { get; set; }
         public string Reason { get; set; } = "";
         public string Note { get; set; } = "";
         public bool InMeeting => Reason == ReasonMeeting;
@@ -217,6 +233,7 @@ public static class SoundYield
             else problems.Add($"[{Section}] meeting_hold should be true or false, got {Repr(mh)}");
         }
         var meetingApps = NameList(section, "meeting_apps", DefaultMeetingApps, problems);
+        var meetingSites = NameList(section, "meeting_sites", DefaultMeetingSites, problems);
         var meetingSummary = DefaultMeetingSummary;
         if (section.TryGetValue("meeting_summary", out var ms))
         {
@@ -243,6 +260,7 @@ public static class SoundYield
             PollSeconds = poll,
             MeetingHold = meetingHold,
             MeetingApps = meetingApps,
+            MeetingSites = meetingSites,
             MeetingSummary = meetingSummary,
             ConfigPath = configPath,
             Problems = [.. problems],
@@ -290,6 +308,7 @@ public static class SoundYield
             + $"poll_seconds = {G(s.PollSeconds)}\n"
             + $"meeting_hold = {B(s.MeetingHold)}\n"
             + $"meeting_apps = {Arr(s.MeetingApps)}\n"
+            + $"meeting_sites = {Arr(s.MeetingSites)}\n"
             + $"meeting_summary = {B(s.MeetingSummary)}\n";
     }
 
@@ -405,6 +424,7 @@ public static class SoundYield
     public static bool IsPlayer(Settings s, AudioProcess p) => Matches(s.Players, p);
     public static bool AlwaysHolds(AudioProcess p) => Matches(AlwaysHoldApps, p);
     public static bool IsMeetingApp(Settings s, AudioProcess p) => Matches(s.MeetingApps, p);
+    public static bool IsTabChecked(AudioProcess p) => Matches(TabCheckedApps, p);
 
     public static string Label(AudioProcess p)
     {
@@ -557,7 +577,10 @@ public static class SoundYield
             var playing = PlayingProcesses(out var error);
             if (playing is null) return Finish(AssessFallback(settings, error), manual);
             var table = playing.Count == 0 ? [] : ProcessTableFor(playing.Select(p => p.Pid));
-            return Classify(settings, playing, table, Environment.ProcessId, OwnMpvPid(), manual);
+            // Chrome's tabs are read only when Chrome has the microphone, so an ordinary tick costs nothing more.
+            var meetingTab = settings.MeetingHold && playing.Any(p => p.RunningInput && IsTabChecked(p) && IsMeetingApp(settings, p))
+                ? ChromeTabs.MeetingTabHost(settings.MeetingSites) : null;
+            return Classify(settings, playing, table, Environment.ProcessId, OwnMpvPid(), manual, meetingTab);
         }
         finally
         {
@@ -594,6 +617,9 @@ public static class SoundYield
             ["assess_last_ms"] = Math.Round(TimeSpan.FromTicks(Interlocked.Read(ref _lastAssessTicks)).TotalMilliseconds, 3),
             ["process_lookups"] = ProcessLookups,
             ["ps_forks"] = PsForks,
+            ["chrome_tab_reads"] = ChromeTabs.Reads,
+            ["chrome_tab_unknown"] = ChromeTabs.Unknowns,
+            ["chrome_tab_last_error"] = ChromeTabs.LastError,
         };
     }
 
@@ -610,20 +636,25 @@ public static class SoundYield
     }
 
     /// <summary>Sort each playing process into own / meeting / mic / blockers / excepted / others, then settle the
-    /// hold. Pure: everything it needs is passed in.</summary>
+    /// hold. Pure: everything it needs is passed in. <paramref name="meetingTabHost"/> is what
+    /// <see cref="ChromeTabs.MeetingTabHost"/> found: a host when a Chrome tab is on a meeting site, "" when none
+    /// is, null when unknown. Chrome's microphone is a meeting only with a meeting tab open, or when that is
+    /// unknown (the safe side). His exceptions list wins over the always-hold apps.</summary>
     public static Assessment Classify(Settings settings, IEnumerable<AudioProcess> playing,
-        IReadOnlyDictionary<int, (int Ppid, string Command)> table, int ownPid, int? ownMpv, MeetingState? manual)
+        IReadOnlyDictionary<int, (int Ppid, string Command)> table, int ownPid, int? ownMpv, MeetingState? manual,
+        string? meetingTabHost = null)
     {
         if (!settings.Enabled) return Disabled(settings, manual);
-        var result = new Assessment { Mode = ModeProcessList, Settings = settings };
+        var result = new Assessment { Mode = ModeProcessList, Settings = settings, MeetingTab = meetingTabHost };
         foreach (var proc in playing)
         {
             var named = string.IsNullOrEmpty(proc.Name) ? proc with { Name = NameOf(table, proc.Pid) } : proc;
             if (IsOwn(named.Pid, table, ownPid, ownMpv)) result.Own.Add(named);
-            else if (named.RunningInput && settings.MeetingHold && IsMeetingApp(settings, named)) result.Meeting.Add(named);
+            else if (named.RunningInput && settings.MeetingHold && IsMeetingApp(settings, named)
+                && (!IsTabChecked(named) || meetingTabHost != "")) result.Meeting.Add(named);
             else if (named.RunningInput && !named.RunningOutput) result.Mic.Add(named);
-            else if (AlwaysHolds(named)) result.Blockers.Add(named);
             else if (IsException(settings, named)) result.Excepted.Add(named);
+            else if (AlwaysHolds(named)) result.Blockers.Add(named);
             else if (settings.HoldFor == HoldForPlayers && !IsPlayer(settings, named)) result.Others.Add(named);
             else result.Blockers.Add(named);
         }
@@ -1006,6 +1037,7 @@ public static class SoundYield
             $"longest hold: {G(s.MaxWaitSeconds)} s, then set aside as missed (auto-speech missed)",
             $"meeting hold: {meeting}",
             $"meeting apps (an open microphone here is a meeting): {meetingApps}",
+            $"meeting sites (Chrome's microphone is a meeting only while a tab is on one): {(s.MeetingSites.Length > 0 ? string.Join(", ", s.MeetingSites) : "none")}",
             $"after a meeting: {(s.MeetingSummary ? "one spoken line says how many lines were missed" : "no summary line")}",
             $"config: {where}",
         };
@@ -1040,11 +1072,22 @@ public static class SoundYield
         }
         else
         {
-            foreach (var p in a.Meeting) lines.Add($"in a meeting: {Label(p)} holds the microphone — speech is set aside as missed");
-            foreach (var p in a.Mic) lines.Add($"microphone in use: {Label(p)} — not a meeting app, does not hold");
+            foreach (var p in a.Meeting)
+            {
+                var tab = !IsTabChecked(p) ? ""
+                    : string.IsNullOrEmpty(a.MeetingTab) ? " (its tabs could not be read, so it counts as a meeting)"
+                    : $" (a tab is on {a.MeetingTab})";
+                lines.Add($"in a meeting: {Label(p)} holds the microphone{tab} — speech is set aside as missed");
+            }
+            foreach (var p in a.Mic)
+            {
+                var why = IsTabChecked(p) && IsMeetingApp(s, p) && a.MeetingTab == ""
+                    ? "no tab is on a meeting site, does not hold" : "not a meeting app, does not hold";
+                lines.Add($"microphone in use: {Label(p)} — {why}");
+            }
             foreach (var p in a.Blockers)
             {
-                var why = AlwaysHolds(p) ? " (always: its speech and tab audio hold, whatever the lists say)" : "";
+                var why = AlwaysHolds(p) ? " (always, unless it is on the exception list)" : "";
                 lines.Add($"{Playing(p)}: {Label(p)} — holds speech{why}");
             }
             foreach (var p in a.Excepted) lines.Add($"{Playing(p)}: {Label(p)} — on the exception list, does not hold");

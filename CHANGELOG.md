@@ -9,6 +9,18 @@ The Chrome extension under `chrome-extension/` is versioned independently
 
 ## [Unreleased]
 
+### Changed
+- **Chrome: the exceptions list wins, and its microphone is a meeting only on a meeting site
+  (2026-12-07).** Answers to the two Chrome questions of 2 Dec, the relay's defaults on his words "desk
+  contrivances are petty blockers for you to clear". First, an app on the sound-yield exceptions list no
+  longer holds speech even when it is an always-hold app: Chrome, listed in his exceptions since 18 Oct,
+  stops holding. This reverses the hold added on 21 Oct ("dont play auto speech when im using it"); take
+  Chrome off the exceptions (`auto-speech yield remove Chrome`) to bring it back. Second, Chrome using the
+  microphone counts as a meeting only while one of its open tabs is on a meeting site (new
+  `meeting_sites` key: Meet, Teams, Zoom, Webex and the like). The tabs are read from Chrome's own
+  session files (no permission prompt), only while Chrome has the microphone; if they cannot be read,
+  Chrome's microphone counts as a meeting, as before. On 2 Dec these two rules set aside 59 lines.
+
 ### Added
 - **A spoken style per user: `style_skill` / `style_file` (2026-12-07).** His words: "carrying the
   skill into autospeech has to be parameterized so other users can use a named skill". In
