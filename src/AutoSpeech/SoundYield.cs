@@ -618,6 +618,8 @@ public static class SoundYield
             ["process_lookups"] = ProcessLookups,
             ["ps_forks"] = PsForks,
             ["chrome_tab_reads"] = ChromeTabs.Reads,
+            ["chrome_tab_unknown"] = ChromeTabs.Unknowns,
+            ["chrome_tab_last_error"] = ChromeTabs.LastError,
         };
     }
 

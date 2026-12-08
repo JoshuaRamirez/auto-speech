@@ -19,10 +19,16 @@ public static class ChromeTabs
     const byte CmdTabClosed = 16;
     const byte CmdWindowClosed = 17;
 
-    static long _reads;
+    static long _reads, _unknowns;
 
     /// <summary>How many times the session files have been read in this process.</summary>
     public static long Reads => Interlocked.Read(ref _reads);
+
+    /// <summary>How many tab checks ended unreadable (so Chrome's microphone counted as a meeting).</summary>
+    public static long Unknowns => Interlocked.Read(ref _unknowns);
+
+    /// <summary>The last read error, or null.</summary>
+    public static string? LastError { get; private set; }
 
     /// <summary>Chrome's data folder (each profile is a folder in it): $AUTO_SPEECH_CHROME_DIR, else
     /// ~/Library/Application Support/Google/Chrome.</summary>
@@ -125,10 +131,13 @@ public static class ChromeTabs
                         return new Uri(url).Host;
             }
         }
-        catch (Exception)
+        catch (Exception e)
         {
             // Anything unreadable (a locked or torn file, an encrypted or corrupt one) might hold the meeting tab:
-            // unknown, so the old rule stands and Chrome's microphone counts as a meeting.
+            // unknown, so the old rule stands and Chrome's microphone counts as a meeting. Counted and kept, so a
+            // reader that always fails shows in the yield telemetry instead of passing as the old rule.
+            Interlocked.Increment(ref _unknowns);
+            LastError = e.GetType().Name + ": " + e.Message;
             return null;
         }
         return readAny ? "" : null;

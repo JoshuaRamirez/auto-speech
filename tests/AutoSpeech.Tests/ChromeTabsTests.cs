@@ -129,7 +129,10 @@ public sealed class ChromeTabsTests : IDisposable
         BitConverter.GetBytes(4).CopyTo(encrypted, 4); // version 4: encrypted
         File.WriteAllBytes(Path.Combine(sessions, "Session_1"), encrypted);
         Assert.Throws<InvalidDataException>(() => ChromeTabs.OpenTabUrls(encrypted));
+        var unknownBefore = ChromeTabs.Unknowns;
         Assert.Null(ChromeTabs.MeetingTabHost(Sites, _root));
+        Assert.Equal(unknownBefore + 1, ChromeTabs.Unknowns);
+        Assert.Contains("version 4", ChromeTabs.LastError);
     }
 
     [Fact]
