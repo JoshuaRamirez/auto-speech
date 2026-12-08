@@ -10,6 +10,15 @@ The Chrome extension under `chrome-extension/` is versioned independently
 ## [Unreleased]
 
 ### Added
+- **A spoken style per user: `style_skill` / `style_file` (2026-12-07).** His words: "carrying the
+  skill into autospeech has to be parameterized so other users can use a named skill". In
+  `[autoplay]` of autoplay.toml, `style_skill` names a skill (resolved from the user's skill folders
+  and installed plugins); the end-of-turn rewrite applies its instructions and runs its checker if it
+  ships one (one retry with the checker's words). `style_file` adds plain-text style;
+  `style_check_args` and `style_model` tune it. The Stop hook hands the turn to a detached
+  `hook stop-styled` worker. Nothing set: unchanged. `autoplay mode` now keeps the file's other keys.
+
+### Added
 - **auto-speech is its own Claude Code plugin, end-of-turn hook included (2026-12-07).**
   His words: "i want to keep that as a claude plugin mcp server thing only for now, and not
   integrate it any further into the desk". The repository root is now a plugin marketplace

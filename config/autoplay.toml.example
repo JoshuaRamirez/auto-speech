@@ -23,6 +23,31 @@ mode = "summary"
 # large  — 6 to 10 sentences, ~180-240 words, preserves nuance and named artifacts
 summary_size = "small"
 
+# Spoken style (optional; nothing is set by default, and with nothing set the end of a turn is
+# said exactly as before: cleaned words, no model call).
+#
+# style_skill names a skill whose SKILL.md instructions the end-of-turn rewrite applies.
+# It is looked up in $AUTO_SPEECH_SKILL_DIRS (':'-separated), ~/.claude/skills/<name>/SKILL.md,
+# $CLAUDE_CONFIG_DIR/skills/<name>/SKILL.md, then installed plugin skills; "plugin:name" looks only
+# in that plugin. If the skill ships a checker (its front matter's `checker: <path>`, or its one
+# scripts/check_* file), the rewrite is checked and, on a failure, written once more with the
+# checker's words. A .py checker runs with python3 -I; it gets the text's file then style_check_args.
+# style_skill = "audio-explanations"
+#
+# style_file: a plain text file of style instructions, used alone or after the skill's.
+# style_file = "~/.config/auto-speech/my-style.txt"
+#
+# style_check_args: extra arguments for the skill's checker.
+# style_check_args = "--mode short-spoken"
+#
+# style_model: the model for the styled rewrite (claude -p --model); Claude's default when unset.
+# style_model = "sonnet"
+#
+# Env AUTO_SPEECH_STYLE_SKILL / AUTO_SPEECH_STYLE_FILE override the two names. mode = "raw" never
+# rewrites. The rewrite runs after the Stop hook returns (a model call takes longer than a hook may);
+# the styled words go out on the turn's own line id, and if the rewrite fails the plain words do.
+# Its log: /tmp/auto-speech-styled.log.
+
 # Coalesce window for back-to-back Stop events. The autoplay worker
 # sleeps this many seconds at start; if a newer Stop arrives during
 # the sleep, older workers bail. Tune up if you see fragmented audio

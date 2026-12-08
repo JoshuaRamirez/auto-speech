@@ -32,12 +32,21 @@ public static partial class Hooks
     public static int Run(string[] args, TextReader stdin, TextWriter stdout, TextWriter stderr)
     {
         var action = args.Length > 0 ? args[0].ToLowerInvariant() : null;
-        if (action is not ("stop" or "narrator" or "bootstrap"))
+        if (action is not ("stop" or "stop-styled" or "narrator" or "bootstrap"))
         {
             stderr.WriteLine(action is null
                 ? "hook: action required (stop | narrator | bootstrap)"
                 : $"hook: unknown action {args[0]}");
             return CliDispatch.ExitInvalidInput;
+        }
+        if (action == "stop-styled")
+        {
+            if (args.Length < 2)
+            {
+                stderr.WriteLine("hook stop-styled: job file required");
+                return CliDispatch.ExitInvalidInput;
+            }
+            return StopStyled(args[1], stderr);
         }
         var payload = ReadAll(stdin);
         return action switch
@@ -65,6 +74,11 @@ public static partial class Hooks
             TouchBeacon(sid);
             var text = SpeechText(payload);
             if (string.IsNullOrEmpty(text)) return 0;
+            if (ConfigCommands.AutoplayMode().Mode != "raw" && StyleSkill.Configured(stderr) is not null
+                && RawTurnText(payload) is { } source && StartStyledJob(sid, StopLineId(sid, text), source, text, stderr))
+            {
+                return 0;
+            }
             var request = SocketClient.SpeakRequest(text, 3, sid, StopLineId(sid, text), sourceHash: null, source: "autoplay");
             var reply = (Send ?? DefaultSend)(request);
             if (reply is null) KickLaunchd();
@@ -72,6 +86,123 @@ public static partial class Hooks
         catch (Exception e)
         {
             Complain(stderr, "stop", e);
+        }
+        return 0;
+    }
+
+    // ---------------------------------------------------------------- styled stop
+
+    /// <summary>Test seam: start the styled worker for a job file; true when it started. The default runs
+    /// <c>auto-speech hook stop-styled &lt;job&gt;</c> detached, its output to the styled log, so the Stop hook
+    /// returns at once (a model rewrite takes longer than a hook may).</summary>
+    public static Func<string, bool> StartStyled { get; set; } = DefaultStartStyled;
+
+    public static string StyledLog => Path.Combine(Paths.RuntimeDir, "auto-speech-styled.log");
+
+    /// <summary>The turn's own words before any cleaning: the payload's speech.spoken, its last assistant
+    /// message, or the transcript's last assistant text.</summary>
+    public static string? RawTurnText(JsonObject payload)
+    {
+        if (payload["speech"] is JsonObject speech && Files.Str(speech, "spoken")?.Trim() is { Length: > 0 } spoken) return spoken;
+        var raw = StringValue(payload, "last_assistant_message");
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            var transcript = StringValue(payload, "transcript_path") ?? StringValue(payload, "transcriptPath");
+            raw = string.IsNullOrWhiteSpace(transcript) ? null : LastAssistantText(Paths.Expand(transcript));
+        }
+        return string.IsNullOrWhiteSpace(raw) ? null : raw;
+    }
+
+    /// <summary>Write the job (session, line id, the turn's own words, and the plain words to fall back on) and
+    /// start the styled worker. False when it could not start; the caller then says the plain words now.</summary>
+    public static bool StartStyledJob(string sid, string lineId, string source, string plain, TextWriter stderr)
+    {
+        try
+        {
+            Directory.CreateDirectory(Paths.RuntimeDir);
+            var job = Path.Combine(Paths.RuntimeDir, $"auto-speech-styled-{lineId}.json");
+            var body = new JsonObject { ["session_id"] = sid, ["line_id"] = lineId, ["source"] = source, ["plain"] = plain };
+            Files.WriteAtomic(job, body.ToJsonString());
+            if (StartStyled(job)) return true;
+            File.Delete(job);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Complain(stderr, "stop", e);
+        }
+        return false;
+    }
+
+    public static bool DefaultStartStyled(string job)
+    {
+        var exe = Environment.ProcessPath;
+        if (string.IsNullOrEmpty(exe)) return false;
+        try
+        {
+            // sh backgrounds the worker with its own stdio, so nothing holds Claude's hook pipes open.
+            var psi = new ProcessStartInfo("/bin/sh")
+            {
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            psi.ArgumentList.Add("-c");
+            psi.ArgumentList.Add("\"$0\" hook stop-styled \"$1\" </dev/null >>\"$2\" 2>&1 &");
+            psi.ArgumentList.Add(exe);
+            psi.ArgumentList.Add(job);
+            psi.ArgumentList.Add(StyledLog);
+            using var sh = Process.Start(psi);
+            if (sh is null) return false;
+            sh.StandardInput.Close();
+            return sh.WaitForExit(2000) && sh.ExitCode == 0;
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>The styled worker: rewrite the turn in the configured style (its checker run, one retry), then
+    /// say it on the turn's own line id. Any failure says the plain words instead, so a turn is never lost.</summary>
+    public static int StopStyled(string jobFile, TextWriter stderr)
+    {
+        JsonObject? job;
+        try
+        {
+            job = ParseObject(File.ReadAllText(jobFile));
+            File.Delete(jobFile);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Complain(stderr, "stop-styled", e);
+            return 0;
+        }
+        var sid = Files.Str(job, "session_id") ?? "";
+        var lineId = Files.Str(job, "line_id") ?? "";
+        var source = Files.Str(job, "source") ?? "";
+        var plain = Files.Str(job, "plain") ?? "";
+        if (sid.Length == 0 || lineId.Length == 0 || plain.Length == 0 || Suppressed()) return 0;
+        try
+        {
+            var said = plain;
+            var style = StyleSkill.Configured(stderr);
+            if (style is not null && source.Length > 0)
+            {
+                var (mode, size) = ConfigCommands.AutoplayMode();
+                var basePrompt = McpServer.RewritePrompt(mode == "summary" ? "summary" : "verbatim", size).Replace("{SOURCE}", source.Trim());
+                var (text, passed, output) = StyleSkill.Rewrite(style, basePrompt);
+                stderr.WriteLine($"{DateTimeOffset.Now:yyyy-MM-ddTHH:mm:sszzz} stop-styled {lineId} style={style.Name} "
+                                 + (text is null ? "rewrite failed; plain words said" : $"checker={(style.Checker is null ? "none" : passed ? "passed" : "failed")}")
+                                 + (output.Length > 0 ? $"\n{output}" : ""));
+                if (text is not null) said = text;
+            }
+            var request = SocketClient.SpeakRequest(said, 3, sid, lineId, sourceHash: null, source: "autoplay");
+            if ((Send ?? DefaultSend)(request) is null) KickLaunchd();
+        }
+        catch (Exception e)
+        {
+            Complain(stderr, "stop-styled", e);
         }
         return 0;
     }
