@@ -887,9 +887,8 @@ public static partial class Daemon
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log($"in-flight write failed: {e.Message}"); }
     }
 
-
     /// <summary>A line back from the in-flight file (a fresh queue number, in file order); null when it has no id or words.</summary>
-    private static Line? LineFrom(System.Text.Json.Nodes.JsonObject o)
+    private static Line? LineFrom(JsonObject o)
     {
         var id = Files.Str(o, "line_id");
         var text = Files.Str(o, "text");
@@ -914,7 +913,7 @@ public static partial class Daemon
 
 
     /// <summary>A line as the in-flight file keeps it: everything needed to queue it again, words in full.</summary>
-    private static JsonObject LineJson(AutoSpeech.Line line, long heard) => new()
+    private static JsonObject LineJson(Line line, long heard) => new()
     {
         ["line_id"] = line.LineId,
         ["text"] = line.Text,
