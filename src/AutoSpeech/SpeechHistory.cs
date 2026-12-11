@@ -236,6 +236,7 @@ public static class SpeechHistory
 
     static string? PriorityName(int p) => p switch
     {
+        0 => "alarm",
         1 => "user interrupt",
         2 => "explicit",
         3 => "autoplay",

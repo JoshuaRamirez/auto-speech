@@ -333,6 +333,8 @@ public sealed class DaemonTests : IClassFixture<DaemonHarness>
         Assert.True((bool)s["replays_history"]!);
         var audio = Assert.IsType<JsonObject>(s["audio"]);
         Assert.True((bool)audio["open"]!);
+        // No test makes a sound: the daemon under test plays to the null sink (QuietAudio).
+        Assert.Equal("null", (string?)audio["sink"]);
         Assert.True((int)audio["buffers"]! > 0);
         Assert.NotNull(audio["underruns"]);
         Assert.True((long)s["playing"]!["duration_ms"]! > 0);

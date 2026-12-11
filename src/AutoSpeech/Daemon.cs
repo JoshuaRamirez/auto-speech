@@ -45,7 +45,8 @@ public static partial class Daemon
                 q.GetNumber("audio", "idle_close_seconds") ?? 300);
         }
 
-        public double StaleFor(int priority) => priority switch { 1 => 0, 2 => StaleP2, 3 => StaleP3, _ => StaleP4 };
+        /// <summary>Seconds a line may wait before it is set aside as stale; 0 never. An alarm and a P1 never go stale.</summary>
+        public double StaleFor(int priority) => priority switch { AlarmPriority or 1 => 0, 2 => StaleP2, 3 => StaleP3, _ => StaleP4 };
     }
 
     public static int Run(string[] args)
@@ -296,10 +297,18 @@ public static partial class Daemon
 
     static JsonObject Speak(JsonObject req)
     {
+        // A line is words to say, or a WAV file to play (the alarm's siren); with a WAV the text only labels it.
+        var wav = Files.Str(req, "wav");
+        if (wav is not null && (!Path.IsPathFullyQualified(wav) || !File.Exists(wav)))
+            return Error("speak", $"wav must be the full path of a WAV file that exists, got '{wav}'");
         var text = Files.Str(req, "text") ?? "";
-        if (string.IsNullOrWhiteSpace(text)) return Error("speak", "text must be a non-empty string");
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            if (wav is null) return Error("speak", "text must be a non-empty string (or give wav)");
+            text = "[sound " + Path.GetFileName(wav) + "]";
+        }
         if (Paths.Muted) return Ok("speak", new JsonObject { ["muted"] = true });
-        var priority = Math.Clamp((int)(Files.Num(req, "priority") ?? 2), 1, 4);
+        var priority = Math.Clamp((int)(Files.Num(req, "priority") ?? 2), AlarmPriority, 4);
         var lineId = Files.Str(req, "line_id");
         if (string.IsNullOrWhiteSpace(lineId)) lineId = "daemon-" + Guid.NewGuid().ToString("N")[..16];
         var now = Files.Now();
@@ -328,6 +337,7 @@ public static partial class Daemon
             Source = Files.Str(req, "source"),
             OriginFile = Files.Str(req, "origin_file"),
             Sender = Files.Str(req, "sender") ?? Speaker.NameOf(sessionId),
+            WavPath = wav,
         };
         Enqueue(line);
         return Ok("speak", new JsonObject { ["line_id"] = lineId, ["position"] = Queue.IndexOf(line) + (_current is null ? 0 : 1) }, "queued");
@@ -337,8 +347,9 @@ public static partial class Daemon
     {
         Queue.Add(line);
         Log($"queued {line.LineId} p{line.Priority} session={line.SessionId ?? "-"} depth={Queue.Count}: {Synth.Preview(line.Text)}");
-        // A user interrupt/replay takes the speaker from a lower-priority line; the cut line goes back in the queue.
-        if (line.Priority == 1 && _current is not null && _current.Priority > 1)
+        // Only an alarm, or a user interrupt/replay, takes the speaker from the line playing; every other line
+        // queues behind it, whatever its priority. The cut line goes back in the queue.
+        if (_current is not null && Preempts(line.Priority, _current.Priority))
         {
             var cut = _current;
             var heard = AudioOut.StopClip();
@@ -567,6 +578,7 @@ public static partial class Daemon
         if (now - _lastFinishedAt < BreathSeconds) return;
 
         var head = ordered[0];
+        // An alarm and a P1 are never held, yielded or set aside for a meeting.
         if (head.Hold && head.Priority > 1)
         {
             var (holders, inMeeting) = YieldCheck();
@@ -619,11 +631,11 @@ public static partial class Daemon
         foreach (var l in PlayOrder().Take(1)) StartRender(l);
     }
 
-    /// <summary>The order lines play in: a P1 barge-in first; then the rest of the reply now being said (its
-    /// clips turn-x, turn-x-c2, … from the same session), so no other line lands in the middle of a reply; then
-    /// by priority, first in first out.</summary>
+    /// <summary>The order lines play in: an alarm first; then a P1 barge-in; then the rest of the reply now being
+    /// said (its clips turn-x, turn-x-c2, … from the same session), so no other line lands in the middle of a
+    /// reply; then by priority, first in first out.</summary>
     static List<Line> PlayOrder() =>
-        Queue.OrderBy(l => l.Priority == 1 ? 0 : _lastGroup is not null && ReplyGroup(l) == _lastGroup ? 1 : 2)
+        Queue.OrderBy(l => l.Priority <= 1 ? l.Priority : _lastGroup is not null && ReplyGroup(l) == _lastGroup ? 2 : 3)
             .ThenBy(l => l.Priority)
             .ThenBy(l => l.Seq)
             .ToList();
@@ -733,4 +745,14 @@ public static partial class Daemon
         Pcm.Remove(line.LineId);
         Log($"{reason} {line.LineId} after {heard} ms");
     }
+
+    /// <summary>Priority 0: an alarm (the siren and its message). It cuts any line playing but another alarm,
+    /// plays first, is never held, yielded, set aside in a meeting, or dropped as stale.</summary>
+    public const int AlarmPriority = 0;
+
+    /// <summary>Whether a line arriving at <paramref name="arriving"/> priority cuts the line playing at
+    /// <paramref name="playing"/>. Only an alarm (cuts anything but an alarm) and a P1 user interrupt/replay
+    /// (cuts P2–P4, never an alarm) do; every other line queues behind the one playing.</summary>
+    public static bool Preempts(int arriving, int playing) =>
+        arriving == AlarmPriority ? playing > AlarmPriority : arriving == 1 && playing > 1;
 }

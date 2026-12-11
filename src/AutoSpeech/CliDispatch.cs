@@ -27,7 +27,9 @@ public static class CliDispatch
 
         subcommands:
           speak [words...]      Speak the words (or stdin) through the daemon's queue.
-                                --priority/-p 1-4, --source-hash HEX, --session-id ID, --line-id ID,
+                                --priority/-p 0-4 (0 = alarm: cuts what is playing, never held),
+                                --wav PATH (play this 16-bit WAV instead of words; the words, if any,
+                                label it), --source-hash HEX, --session-id ID, --line-id ID,
                                 --source NAME, --voice V, --speed X, --socket-path PATH
           replay [--ordinal N]  Play the Nth most recent history line again (1 = newest).
           pause | resume | restart | stop
@@ -116,7 +118,7 @@ public static class CliDispatch
     {
         var flags = new Flags();
         var error = ParseFlags(args, ["--priority", "-p", "--source-hash", "--session-id", "--line-id", "--source",
-            "--voice", "--speed", "--socket-path", "--ordinal"], ["--keep-artifacts"], flags);
+            "--voice", "--speed", "--socket-path", "--ordinal", "--wav"], ["--keep-artifacts"], flags);
         if (error is not null) return Refuse("speak", error, stderr);
         if (flags.Help)
         {
@@ -126,8 +128,18 @@ public static class CliDispatch
 
         var priority = 2;
         var priorityText = flags.Value("--priority") ?? flags.Value("-p");
-        if (priorityText is not null && (!int.TryParse(priorityText, NumberStyles.Integer, CultureInfo.InvariantCulture, out priority) || priority is < 1 or > 4))
-            return Refuse("speak", $"--priority must be 1-4, got {priorityText}", stderr);
+        if (priorityText is not null && (!int.TryParse(priorityText, NumberStyles.Integer, CultureInfo.InvariantCulture, out priority) || priority is < Daemon.AlarmPriority or > 4))
+            return Refuse("speak", $"--priority must be 0-4, got {priorityText}", stderr);
+        string? wav = null;
+        if (flags.Value("--wav") is { } wavText)
+        {
+            wav = Path.GetFullPath(wavText);
+            if (!File.Exists(wav))
+            {
+                stderr.WriteLine($"speak: --wav file not found: {wav}");
+                return ExitInvalidInput;
+            }
+        }
         if (flags.Value("--socket-path") is { } socketPath)
             Environment.SetEnvironmentVariable("AUTO_SPEECH_SOCKET", socketPath);
         var sessionId = flags.Value("--session-id") ?? Paths.EnvSessionId();
@@ -151,10 +163,10 @@ public static class CliDispatch
 
         string text;
         if (flags.Positionals.Count > 0) text = string.Join(' ', flags.Positionals);
-        else if (stdinIsTty) text = "";
+        else if (stdinIsTty || wav is not null) text = "";
         else text = stdin.ReadToEnd();
 
-        if (string.IsNullOrWhiteSpace(text))
+        if (string.IsNullOrWhiteSpace(text) && wav is null)
         {
             if (sourceHash is null)
             {
@@ -168,7 +180,7 @@ public static class CliDispatch
             return ExitFailure;
         }
 
-        var request = SocketClient.SpeakRequest(text, priority, sessionId, flags.Value("--line-id"), sourceHash, flags.Value("--source"));
+        var request = SocketClient.SpeakRequest(text, priority, sessionId, flags.Value("--line-id"), sourceHash, flags.Value("--source"), wav);
         var reply = SocketClient.Call(request);
         if (reply is null) return Unreachable("speak", stderr);
         if (!SocketClient.IsOk(reply))

@@ -9,6 +9,21 @@ The Chrome extension under `chrome-extension/` is versioned independently
 
 ## [Unreleased]
 
+### Added
+- **An alarm priority, and a line can be a WAV file (2026-12-11).** Priority 0 is the alarm: it cuts
+  whatever is playing (the cut line goes back in the queue and plays after it), plays first, and is never
+  held, yielded, set aside in a meeting or dropped as stale. A P1 replay or barge-in never cuts an alarm;
+  one alarm never cuts another. Everything else is unchanged and decided: any other line, whatever its
+  priority, queues behind the line playing. `speak` takes an optional `wav` (a full path to a 16-bit WAV)
+  so a line can be a sound, such as a siren, instead of words; on the command line,
+  `auto-speech speak --priority 0 --wav PATH`. Neither the 13:57 report nor the new test found two lines
+  playing at once: a regression test now holds that two lines at different priorities, sent together or
+  a second apart, play one after the other.
+- **No test makes a sound (2026-12-11).** `AUTO_SPEECH_SINK=null` now plays to a null sink at real
+  speed (the E2E harness already set it, but the C# daemon ignored it, so the daemon and audio tests
+  played through the speaker). The test assembly sets it for itself and every daemon it starts;
+  `AUTO_SPEECH_LIVE_AUDIO=1` leaves the real speaker on. `status` shows it as `audio.sink`.
+
 ### Changed
 - **Chrome using the microphone is never a meeting (2026-12-10).** His own answer, 10 Dec: "no: Chrome
   using the mic does not count as a meeting". This replaces the meeting-site rule below: Chrome is off the
