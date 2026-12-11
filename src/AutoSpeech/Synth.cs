@@ -19,7 +19,7 @@ public static partial class Synth
 
     public static async Task<short[]> RenderAsync(string text, CancellationToken ct)
     {
-        var chunks = Split(text);
+        var chunks = Split(Spacing.ForSpeech(text));
         if (chunks.Count == 1) return await RenderChunkAsync(chunks[0], ct);
         using var gate = new SemaphoreSlim(Parallel);
         var tasks = chunks.Select(async c =>

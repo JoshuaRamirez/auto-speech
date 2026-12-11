@@ -25,6 +25,18 @@ The Chrome extension under `chrome-extension/` is versioned independently
   `AUTO_SPEECH_LIVE_AUDIO=1` leaves the real speaker on. `status` shows it as `audio.sink`.
 
 ### Changed
+- **Speech is spaced: real pauses after commas, sentences and paragraphs (2026-12-11).** His words,
+  11 Dec: "put spaces in between words and more after paragraphs, and some after each post comma, and
+  other ideas, so when it turns into speech it has spacing". Every clip now goes through one spacing
+  step before rendering (`Spacing`, called from `Synth.RenderAsync`, so autoplay, speak calls and the
+  desk's notices all get it). It writes `[[slnc]]` silences: 250 ms after a comma, 600 ms after a
+  sentence, 1.5 s at a paragraph, 500 ms at a line break, 400 ms after a colon, 350 ms before a dash,
+  150 ms before "but", "so", "because", "although" and "which", 100 ms before a mid-sentence number and
+  900 ms before a closing question; a text with no `[[rate]]` is said at 165 words a minute. Text with
+  its own `[[slnc]]` or `[[rate]]` keeps them, and where pauses meet the longer stands. All of it is
+  tunable, or off, in the new `[spacing]` table of `autoplay.toml`. A silence between every word
+  (`word_gap`) is there too but off: rendered on a sample passage it ran 57 s against 25 s for the
+  default and 22 s unspaced, one word at a time. Samples: `tests/outputs/spacing-samples/`.
 - **Chrome using the microphone is never a meeting (2026-12-10).** His own answer, 10 Dec: "no: Chrome
   using the mic does not count as a meeting". This replaces the meeting-site rule below: Chrome is off the
   default `meeting_apps`, its tabs are no longer read, and the `meeting_sites` key is gone (an old
