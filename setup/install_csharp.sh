@@ -6,6 +6,16 @@
 #   setup/install_csharp.sh --rollback    dry run of the rollback
 #   setup/install_csharp.sh --rollback --go
 #
+# Drain: before step 5 restarts a running daemon, wait until it reports nothing playing and an
+# empty queue (its status request), up to 180 s, printing what it waits on, so a restart never
+# cuts a line he is hearing. Anything still there at the cap is kept by the daemon's clean stop
+# and played by the next one.
+#   --no-drain              restart at once
+#   --drain-max N           wait at most N seconds (default 180)
+#   --drain-playing-only    wait only for the line playing, not the queue
+#   --drain-only            only wait (reads the daemon's status; changes nothing) and exit
+#   AUTO_SPEECH_SOCKET      the daemon socket to ask (default /tmp/auto-speech-daemon.sock)
+#
 # Install, in order:
 #   1. check the .NET SDK (10.x)
 #   2. dotnet publish (NativeAOT, osx-arm64) to a temp dir; keep the current
@@ -28,13 +38,26 @@ set -euo pipefail
 
 GO=0
 ROLLBACK=0
-for arg in "$@"; do
-    case "$arg" in
+DRAIN=1
+DRAIN_ONLY=0
+DRAIN_MAX=180
+DRAIN_PLAYING_ONLY=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
         --go) GO=1 ;;
         --rollback) ROLLBACK=1 ;;
-        -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
-        *) echo "error: unknown argument $arg (use --go, --rollback, --help)" >&2; exit 2 ;;
+        --no-drain) DRAIN=0 ;;
+        --drain-only) DRAIN_ONLY=1 ;;
+        --drain-playing-only) DRAIN_PLAYING_ONLY=1 ;;
+        --drain-max)
+            [[ $# -ge 2 && "$2" =~ ^[0-9]+$ ]] || { echo "error: --drain-max needs a number of seconds" >&2; exit 2; }
+            DRAIN_MAX="$2"
+            shift
+            ;;
+        -h|--help) sed -n '2,35p' "$0"; exit 0 ;;
+        *) echo "error: unknown argument $1 (use --go, --rollback, --no-drain, --drain-max N, --drain-playing-only, --drain-only, --help)" >&2; exit 2 ;;
     esac
+    shift
 done
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -55,7 +78,7 @@ AG_LINK="$AG_PLUGINS/auto-speech"
 AG_SRC="$REPO/plugins/antigravity"
 OLD_PID_FILE="/tmp/auto-speech-narrator-daemon.pid"
 OUT_FILE="/tmp/auto-speech-narrator-daemon.out"
-SOCKET="/tmp/auto-speech-daemon.sock"
+SOCKET="${AUTO_SPEECH_SOCKET:-/tmp/auto-speech-daemon.sock}"
 PROJECT="$REPO/src/AutoSpeech/AutoSpeech.csproj"
 EXPECTED_TOOLS=10
 
@@ -132,8 +155,59 @@ stop_python_narrator() {
     fi
 }
 
+daemon_status() {
+    printf '{"action":"status"}\n' | nc -U -w 2 "$SOCKET" 2>/dev/null | head -n 1 || true
+}
+
+# Wait until the daemon has nothing playing (and, unless --drain-playing-only, nothing queued),
+# at most DRAIN_MAX seconds, saying what it waits on every 5 s. Reads status only.
+drain() {
+    if [[ "$DRAIN" -eq 0 ]]; then
+        note "--no-drain: not waiting for speech to finish"
+        return 0
+    fi
+    local what="nothing playing"
+    [[ "$DRAIN_PLAYING_ONLY" -eq 1 ]] || what="nothing playing and an empty queue"
+    if [[ "$GO" -ne 1 && "$DRAIN_ONLY" -ne 1 ]]; then
+        note "would wait (at most ${DRAIN_MAX} s) until $SOCKET reports $what"
+        return 0
+    fi
+    local start=$SECONDS last=-99 st playing depth pos dur paused
+    while :; do
+        st="$(daemon_status)"
+        if [[ -z "$st" ]] || ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$st"; then
+            note "drain: no answer from $SOCKET; nothing to wait for"
+            return 0
+        fi
+        playing="$(jq -r '.playing.line_id // empty' <<<"$st")"
+        depth="$(jq -r '.queue_depth // 0' <<<"$st")"
+        if [[ -z "$playing" ]] && { [[ "$DRAIN_PLAYING_ONLY" -eq 1 ]] || [[ "$depth" -eq 0 ]]; }; then
+            note "drained: nothing playing, $depth queued (waited $((SECONDS - start)) s)"
+            return 0
+        fi
+        if (( SECONDS - start >= DRAIN_MAX )); then
+            note "drain gave up after ${DRAIN_MAX} s: ${playing:+playing $playing, }$depth queued; the daemon keeps them and the next one plays them"
+            return 0
+        fi
+        if (( SECONDS - last >= 5 )); then
+            last=$SECONDS
+            if [[ -n "$playing" ]]; then
+                pos="$(jq -r '((.playing.position_ms // 0) / 1000 | floor)' <<<"$st")"
+                dur="$(jq -r '((.playing.duration_ms // 0) / 1000 | floor)' <<<"$st")"
+                paused="$(jq -r 'if .playing.paused or .paused then " (paused)" else "" end' <<<"$st")"
+                note "drain: waiting on $playing, ${pos} s of ${dur} s${paused}, $depth queued behind it"
+            else
+                note "drain: waiting on $depth queued line(s)"
+            fi
+        fi
+        sleep 0.5
+    done
+}
+
 load_job() {
     if job_loaded; then
+        step "5a. drain: let the daemon finish what it is saying before the restart"
+        drain
         act launchctl bootout "$TARGET"
         if [[ "$GO" -eq 1 ]]; then wait_job_gone || die "$TARGET still loaded after bootout"; fi
     fi
@@ -245,6 +319,12 @@ rollback() {
         note "no $py or $svc: the Python narrator cannot be restarted from this checkout"
     fi
 }
+
+if [[ "$DRAIN_ONLY" -eq 1 ]]; then
+    echo "[install_csharp] drain only (reads $SOCKET; changes nothing)"
+    drain
+    exit 0
+fi
 
 echo "[install_csharp] $MODE"
 echo "[install_csharp] repo: $REPO"

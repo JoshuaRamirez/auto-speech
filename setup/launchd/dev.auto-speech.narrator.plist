@@ -16,6 +16,10 @@
     <true/>
     <key>KeepAlive</key>
     <true/>
+    <!-- Time between launchd's SIGTERM and its SIGKILL. The clean stop (lines kept for the next
+         daemon) takes well under a second; 30 s leaves it room on a loaded Mac. -->
+    <key>ExitTimeOut</key>
+    <integer>30</integer>
     <key>ProcessType</key>
     <string>Interactive</string>
     <key>Nice</key>
