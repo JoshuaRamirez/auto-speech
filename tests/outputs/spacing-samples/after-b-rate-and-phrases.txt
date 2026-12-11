@@ -1,0 +1,3 @@
+[[rate 165]] Desk here, [[slnc 250]] the spacing change is in. [[slnc 600]] Every clip now pauses after a comma, [[slnc 250]] longer after a sentence, [[slnc 250]] and longest after a paragraph. [[slnc 600]] Two things changed: [[slnc 400]] the rate is a little slower, [[slnc 250]] and [[slnc 100]] 3 kinds of break get their own pause [[slnc 350]] — so it breathes. [[slnc 1500]]
+
+The amounts live in autoplay.toml, [[slnc 250]] but you can turn it off. [[slnc 900]] Want me to make the pauses longer?

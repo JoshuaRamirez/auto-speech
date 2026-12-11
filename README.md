@@ -108,6 +108,16 @@ The read shape is set via `/auto-speech-autoplay-mode` (or
 | `medium` | 3-5 sentence summary | balanced |
 | `large` | 6-10 sentence summary, preserves nuance | long technical replies |
 
+### Spacing between words, sentences and paragraphs (`[spacing]`)
+
+Every clip goes through one spacing step before `say` renders it, so speech breathes: a short
+silence after a comma, a longer one after a sentence, the longest at a blank line, plus short pauses
+after colons, before spaced dashes, before clause words such as "but", before mid-sentence numbers
+and before a closing question. It is on by default and slows a text that sets no rate to 165 words a
+minute. Every amount, and an on/off switch, is in the `[spacing]` table of
+`~/.config/auto-speech/autoplay.toml` (see `config/autoplay.toml.example`). Text that carries its own
+`[[slnc]]` or `[[rate]]` keeps them and is never paused twice in one place.
+
 ### A spoken style of your own (`style_skill`, `style_file`)
 
 Each user can name the style their end-of-turn speech should follow. Nothing is built in: with no
