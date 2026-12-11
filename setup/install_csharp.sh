@@ -100,7 +100,7 @@ link_to() {
 
 # The old Python narrator, from the live pid file, identity-checked before any signal.
 stop_python_narrator() {
-    if job_loaded && launchctl print "$TARGET" 2>/dev/null | grep -q "narrator_service.py"; then
+    if job_loaded && grep -q "narrator_service.py" <<<"$(launchctl print "$TARGET" 2>/dev/null)"; then
         note "loaded job $TARGET is the Python narrator's submitted job"
         act launchctl remove "$LABEL"
         if [[ "$GO" -eq 1 ]]; then wait_job_gone || note "warning: $TARGET still listed after remove"; fi
@@ -224,7 +224,7 @@ rollback() {
         return 0
     fi
 
-    if [[ ! -f "$PLIST" ]] || { job_loaded && launchctl print "$TARGET" 2>/dev/null | grep -q "narrator_service.py"; }; then
+    if [[ ! -f "$PLIST" ]] || { job_loaded && grep -q "narrator_service.py" <<<"$(launchctl print "$TARGET" 2>/dev/null)"; }; then
         note "the C# daemon is not installed here (no $PLIST, or the loaded job is the Python narrator): nothing to roll back"
         return 0
     fi
@@ -263,7 +263,7 @@ fi
 
 step "1. .NET SDK"
 command -v dotnet >/dev/null 2>&1 || die "dotnet not on PATH (brew install dotnet)"
-if ! dotnet --list-sdks 2>/dev/null | grep -q '^10\.'; then
+if ! grep -q '^10\.' <<<"$(dotnet --list-sdks 2>/dev/null)"; then
     die "no .NET 10 SDK found (dotnet --list-sdks)"
 fi
 note "dotnet $(dotnet --version)"
@@ -279,7 +279,7 @@ fi
 act dotnet publish "$PROJECT" -c Release -p:PublishAot=true -o "$PUBLISH_DIR"
 if [[ "$GO" -eq 1 ]]; then
     [[ -x "$PUBLISH_DIR/auto-speech" ]] || die "publish left no $PUBLISH_DIR/auto-speech"
-    file "$PUBLISH_DIR/auto-speech" | grep -q 'Mach-O 64-bit executable arm64' \
+    grep -q 'Mach-O 64-bit executable arm64' <<<"$(file "$PUBLISH_DIR/auto-speech")" \
         || die "$PUBLISH_DIR/auto-speech is not an arm64 executable"
     # A framework-dependent publish is also an arm64 Mach-O (an apphost), but needs the .dll beside it.
     [[ ! -e "$PUBLISH_DIR/auto-speech.dll" ]] \

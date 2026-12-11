@@ -153,8 +153,10 @@ module that owns it. Release-by-release history is in
   (`speaker.py`).
 
 ## Queueing and priority
-- **Unified daemon** on a UNIX socket with a 4-tier priority arbiter:
+- **Unified daemon** on a UNIX socket with a 5-tier priority arbiter:
+  P0 alarm (cuts what is playing, never held; can be a WAV, `speak --wav`),
   P1 user interrupt, P2 explicit MCP/CLI speak, P3 autoplay, P4 narration;
+  lines otherwise queue, never interrupt;
   P1 barge-in purges P3/P4; P4 sheds oldest when full
   (`narrator_service.py`, `priority_arbiter.py`, `unix_ipc_server.py`,
   `daemon_client.py`).

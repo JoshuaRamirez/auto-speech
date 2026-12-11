@@ -3,8 +3,8 @@ using System.Text.Json.Nodes;
 namespace AutoSpeech.Tests;
 
 /// <summary>End-to-end tests of the daemon: the built binary runs as its own process in a private
-/// runtime folder and these tests talk to it over its Unix socket. It really speaks through the
-/// speakers, so lines are short and the class sits in the "audio" collection. Lines are sent with
+/// runtime folder and these tests talk to it over its Unix socket. It plays to the null sink at real
+/// speed (<see cref="QuietAudio"/>), so lines are short and the class sits in the "audio" collection. Lines are sent with
 /// hold=false so another app's sound on this Mac cannot hold them.</summary>
 [Collection("audio")]
 public sealed class DaemonTests : IClassFixture<DaemonHarness>
@@ -333,6 +333,8 @@ public sealed class DaemonTests : IClassFixture<DaemonHarness>
         Assert.True((bool)s["replays_history"]!);
         var audio = Assert.IsType<JsonObject>(s["audio"]);
         Assert.True((bool)audio["open"]!);
+        // No test makes a sound: the daemon under test plays to the null sink (QuietAudio).
+        Assert.Equal("null", (string?)audio["sink"]);
         Assert.True((int)audio["buffers"]! > 0);
         Assert.NotNull(audio["underruns"]);
         Assert.True((long)s["playing"]!["duration_ms"]! > 0);

@@ -5,12 +5,12 @@ Base files (coordinator's, do not edit): Paths.cs, Files.cs, Toml.cs, Ledger.cs,
 Only Cli.cs gets a one-line change: `public static int Run(string[] args) => CliDispatch.Run(args);`
 
 ## Daemon wire protocol (Unix socket Paths.Socket, one JSON object per line each way; transport = Client.Send / Client.SendEnsuring)
-Requests carry "action": ping | speak {text, priority 1-4, session_id?, line_id?, source_hash?, source?} | play_cache {source_hash, priority, session_id?}
+Requests carry "action": ping | speak {text, priority 0-4, wav?, session_id?, line_id?, source_hash?, source?} | play_cache {source_hash, priority, session_id?}
 | play_history {line_id} | replay {ordinal} | interrupt {session_id?, source} | resume | pause | restart
 | seek {mode: relative|absolute|end, seconds} | queue | status {line_id?}
 | missed_add {text, source?, at?, id?, line_id?, origin_file?, session_id?} | missed_play | missed_clear | shutdown.
 Replies: {status: ok|queued|error, message?, ...}. resume -> was_stopped, set_aside. queue -> items[], playing.
-Priorities: 1 user_interrupt, 2 explicit (speak/MCP default), 3 autoplay (hook stop), 4 narration.
+Priorities: 0 alarm (cuts the line playing, never held), 1 user_interrupt, 2 explicit (speak/MCP default), 3 autoplay (hook stop), 4 narration.
 
 ## SocketClient.cs  (static class SocketClient)
   JsonObject SpeakRequest(string text, int priority, string? sessionId, string? lineId, string? sourceHash, string? source)

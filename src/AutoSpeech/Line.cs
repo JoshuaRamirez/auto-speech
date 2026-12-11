@@ -16,7 +16,8 @@ public sealed class Line
     public string? OriginFile { get; init; }
     public string? Sender { get; set; }
 
-    /// <summary>A replay of a WAV already on disk (history or cache): nothing to render.</summary>
+    /// <summary>A WAV already on disk (a history replay, or a speak request's "wav", such as an alarm's siren):
+    /// played as it is, nothing to render.</summary>
     public string? WavPath { get; init; }
 
     /// <summary>The text actually rendered (speaker name prefixed when the speaker changed).</summary>
@@ -29,6 +30,7 @@ public sealed class Line
 
     public static string PriorityName(int p) => p switch
     {
+        0 => "alarm",
         1 => "user_interrupt",
         2 => "explicit",
         3 => "autoplay",

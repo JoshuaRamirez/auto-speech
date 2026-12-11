@@ -43,7 +43,7 @@ Every reply has `"status": "ok" | "queued" | "error"`, `"action"`, and on error 
 | action | request fields | reply |
 |---|---|---|
 | `ping` | — | `{status:ok, pid}` |
-| `speak` | `text`, `priority` (1–4), `session_id?`, `line_id?`, `hold?` (default true), `missed_id?`, `origin_file?`, `sender?`, `source?` | `{status:queued, line_id, position}` or `{status:ok, line:{…ledger record…}}` when the id is already queued/playing/done today |
+| `speak` | `text` (optional with `wav`), `priority` (0–4; 0 = alarm), `wav?` (full path of a 16-bit WAV to play instead of words; the text then labels it), `session_id?`, `line_id?`, `hold?` (default true), `missed_id?`, `origin_file?`, `sender?`, `source?` | `{status:queued, line_id, position}` or `{status:ok, line:{…ledger record…}}` when the id is already queued/playing/done today |
 | `play_history` | `line_id` or `wav` + `text` | `{status:queued, line_id}` |
 | `interrupt` | `session_id?`, `source?` | stops the playing line **only if it is that session's** (or no session given = stop current), purges that session's queued lines only; the cut line goes on the missed list (reason "cut short") |
 | `session_prompt` | `session_id` | a new prompt in that session: drops only its P4 narration (playing or queued). Its P3 replies, P1/P2 and every other session's lines stay and play in turn (the #37 queuing fix: lines queue, never interrupt) |
@@ -78,11 +78,15 @@ session's lines.
 
 ## Notes for the test lanes (2026-12-01 13:45)
 
-- There is no null sink: `AUTO_SPEECH_SINK` is ignored and the daemon always plays through the one CoreAudio stream.
-  Keep test lines short, keep audio tests in the `audio` collection, and send `hold:false` (or write
+- `AUTO_SPEECH_SINK=null` plays to the null sink: the same buffers and positions at real speed, nothing reaches a
+  speaker. The test assembly sets it for itself and every daemon it starts (`QuietAudio`), so no test makes a sound;
+  `AUTO_SPEECH_LIVE_AUDIO=1` leaves the real speaker on. Keep test lines short, keep audio tests in the `audio`
+  collection, and send `hold:false` (or write
   `[sound_yield] enabled = false` into the private home) so another app's sound on this Mac cannot hold them.
-- P2 never preempts; only P1 does (the cut line is requeued). A reply's next clip (`<id>-cN`, same session) plays
-  before any other line except P1.
+- Lines queue; only an alarm or a P1 cuts the line playing (the cut line is requeued). An alarm (priority 0) cuts
+  anything but another alarm, plays first, is never held, yielded, set aside in a meeting or dropped as stale. A P1
+  cuts P2-P4, never an alarm. A P2, P3 or P4 never cuts anything, whatever is playing. A reply's next clip
+  (`<id>-cN`, same session) plays before any other line except an alarm or a P1.
 - The ledger record (`status {line_id}` → `line`) has `state` queued|playing|done|dropped (never `cut_short`;
   a cut line is `dropped` with `cut_short: true`), plus `heard_ms` and `duration_ms`.
 - The Roslyn workspace loads: NativeAOT is publish-only (`-p:PublishAot=true`), and publish uses the patched

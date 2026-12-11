@@ -2,7 +2,8 @@
 
 namespace AutoSpeech.Tests;
 
-/// <summary>Real playback through the default output device: short, quiet 440 Hz tones.</summary>
+/// <summary>Playback of short, quiet 440 Hz tones: to the null sink at real speed by default (<see cref="QuietAudio"/>),
+/// through the default output device only with AUTO_SPEECH_LIVE_AUDIO=1.</summary>
 [Collection("audio")]
 public class AudioOutTests(ITestOutputHelper output)
 {

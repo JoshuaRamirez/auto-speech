@@ -68,6 +68,7 @@ public sealed class CliDispatchTests : IDisposable
     }
 
     [Theory]
+    [InlineData(0)]
     [InlineData(1)]
     [InlineData(2)]
     [InlineData(3)]
@@ -87,6 +88,51 @@ public sealed class CliDispatchTests : IDisposable
 
         Assert.Equal(CliDispatch.ExitOk, r.Code);
         Assert.Equal(4, I(Assert.Single(_env.Sent("speak")), "priority"));
+    }
+
+    [Theory]
+    [InlineData("-1")]
+    [InlineData("5")]
+    public void Speak_PriorityOutsideZeroToFour_IsRefusedAndSendsNothing(string priority)
+    {
+        var r = Run("speak", "--priority", priority, "hi");
+
+        Assert.NotEqual(CliDispatch.ExitOk, r.Code);
+        Assert.Contains("0-4", r.Err);
+        Assert.Empty(_env.Sent("speak"));
+    }
+
+    [Fact]
+    public void Speak_WavWithNoWords_SendsTheFullPathAtAlarmPriority()
+    {
+        var dir = Directory.CreateTempSubdirectory("aswav-").FullName;
+        try
+        {
+            var wav = Path.Combine(dir, "siren.wav");
+            Wav.WriteMono(wav, new short[2400]);
+            var r = Run("speak", "--priority", "0", "--wav", wav, "--line-id", "alarm-1");
+
+            Assert.Equal(CliDispatch.ExitOk, r.Code);
+            var req = Assert.Single(_env.Sent("speak"));
+            Assert.Equal(Path.GetFullPath(wav), S(req, "wav"));
+            Assert.Equal(0, I(req, "priority"));
+            Assert.Equal("alarm-1", S(req, "line_id"));
+            Assert.Equal("", S(req, "text"));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Speak_WavThatDoesNotExist_ExitsInvalidInputAndSendsNothing()
+    {
+        var r = Run("speak", "--wav", "/nonexistent/siren.wav");
+
+        Assert.Equal(CliDispatch.ExitInvalidInput, r.Code);
+        Assert.Contains("--wav", r.Err);
+        Assert.Empty(_env.Sent("speak"));
     }
 
     [Theory]

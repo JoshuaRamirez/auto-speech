@@ -10,7 +10,9 @@ public static class SocketClient
     /// <summary>Test seam: when set, <see cref="Call"/> hands every request to it instead of the socket.</summary>
     public static Func<JsonObject, JsonObject?>? Transport { get; set; }
 
-    public static JsonObject SpeakRequest(string text, int priority, string? sessionId, string? lineId, string? sourceHash, string? source)
+    /// <summary>A speak request. <paramref name="wav"/> (a full path) makes the line that WAV file instead of
+    /// synthesised words; the text then only labels it.</summary>
+    public static JsonObject SpeakRequest(string text, int priority, string? sessionId, string? lineId, string? sourceHash, string? source, string? wav = null)
     {
         var req = Request("speak");
         req["text"] = text;
@@ -19,6 +21,7 @@ public static class SocketClient
         Put(req, "line_id", lineId);
         Put(req, "source_hash", sourceHash);
         Put(req, "source", source);
+        Put(req, "wav", wav);
         return req;
     }
 

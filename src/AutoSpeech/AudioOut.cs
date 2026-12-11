@@ -74,6 +74,11 @@ public static unsafe class AudioOut
     {
         // Read the default device before taking the lock: Core Audio calls stay off the callback's lock.
         uint device = CurrentDefaultDevice();
+        if (NullSinkRequested)
+        {
+            OpenNull(device);
+            return;
+        }
         lock (Gate)
         {
             if (queue != 0)
@@ -141,6 +146,71 @@ public static unsafe class AudioOut
         }
         // Follow the default output and its death from the first open on (outside the lock: it reads Core Audio).
         EnsureDeviceListeners();
+    }
+
+    /// <summary>The handle the null sink stands in for an AudioQueue with; never a real queue.</summary>
+    const nint NullQueue = -1;
+
+    /// <summary>AUTO_SPEECH_SINK=null: play to nothing at real speed. Tests set it so no test makes a sound.</summary>
+    internal static bool NullSinkRequested => Environment.GetEnvironmentVariable("AUTO_SPEECH_SINK") == "null";
+
+    static Thread? nullClock;
+
+    /// <summary>Open the null sink: the same buffers, fills and positions as the AudioQueue, but a clock thread
+    /// hands each buffer back after its 40 ms instead of the audio hardware, so lines take their real time and
+    /// nothing reaches a speaker. No device listeners: a device change has nothing to move.</summary>
+    static void OpenNull(uint device)
+    {
+        lock (Gate)
+        {
+            if (queue != 0)
+                return;
+            for (int i = 0; i < BufferCount; i++)
+            {
+                if (buffers[i] != 0)
+                    continue;
+                var b = (AudioQueueBuffer*)NativeMemory.AllocZeroed((nuint)sizeof(AudioQueueBuffer));
+                b->AudioDataBytesCapacity = BufferSamples * 2;
+                b->AudioData = NativeMemory.AllocZeroed(BufferSamples * 2);
+                buffers[i] = (nint)b;
+            }
+            queue = NullQueue;
+            queueDevice = device;
+            closing = false;
+            if (wakePending && clip != null)
+            {
+                leadSilence = WakeSilenceSamples;
+                wakePending = false;
+            }
+            for (int i = 0; i < BufferCount; i++)
+                Fill(i);
+            lastCallbackTicks = 0;
+            startTicks = Stopwatch.GetTimestamp();
+            running = true;
+            lastActiveTicks = Stopwatch.GetTimestamp();
+            nullClock = new Thread(NullClock) { IsBackground = true, Name = "auto-speech null sink" };
+            nullClock.Start();
+        }
+    }
+
+    /// <summary>The null sink's hardware: every 40 ms the oldest buffer has "played" and comes back, in turn.</summary>
+    static void NullClock()
+    {
+        long start = Stopwatch.GetTimestamp();
+        for (long k = 1; ; k++)
+        {
+            var wait = TimeSpan.FromMilliseconds(k * BufferMs) - Stopwatch.GetElapsedTime(start);
+            if (wait > TimeSpan.Zero)
+                Thread.Sleep(wait);
+            nint buffer;
+            lock (Gate)
+            {
+                if (queue != NullQueue || closing)
+                    return;
+                buffer = buffers[(int)((k - 1) % BufferCount)];
+            }
+            BufferDone(NullQueue, (AudioQueueBuffer*)buffer);
+        }
     }
 
     /// <summary>Load a new clip from sample 0 (replacing any current one without calling its callback).
@@ -261,6 +331,23 @@ public static unsafe class AudioOut
                 return false;
             q = queue;
             closing = true;
+        }
+
+        if (q == NullQueue)
+        {
+            // Outside the lock, like a synchronous stop: the clock thread takes the lock and sees closing.
+            if (nullClock is { } clock && clock != Thread.CurrentThread)
+                clock.Join();
+            lock (Gate)
+            {
+                queue = 0;
+                running = false;
+                closing = false;
+                wakePending = true;
+                tail = null;
+                nullClock = null;
+            }
+            return true;
         }
 
         // Outside the lock: a synchronous stop waits for the callback thread, which takes the lock.
@@ -496,6 +583,7 @@ public static unsafe class AudioOut
             return new JsonObject
             {
                 ["open"] = queue != 0,
+                ["sink"] = queue == NullQueue || (queue == 0 && NullSinkRequested) ? "null" : "audioqueue",
                 ["running"] = running,
                 ["buffers"] = BufferCount,
                 ["buffer_ms"] = BufferMs,
@@ -522,7 +610,11 @@ public static unsafe class AudioOut
     // ---- callback side (AudioQueue thread) ----
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static void OnBuffer(void* user, nint aq, AudioQueueBuffer* buffer)
+    static void OnBuffer(void* user, nint aq, AudioQueueBuffer* buffer) => BufferDone(aq, buffer);
+
+    /// <summary>A buffer came back from the output (the AudioQueue callback, or the null sink's clock): account
+    /// for what it played, refill it and hand it back.</summary>
+    static void BufferDone(nint aq, AudioQueueBuffer* buffer)
     {
         try
         {
@@ -569,7 +661,8 @@ public static unsafe class AudioOut
                 }
 
                 Fill(index);
-                AudioQueueEnqueueBuffer(aq, (nint)buffer, 0, null);
+                if (aq != NullQueue)
+                    AudioQueueEnqueueBuffer(aq, (nint)buffer, 0, null);
             }
             if (finished != null)
                 ThreadPool.UnsafeQueueUserWorkItem(static s => s.cb(s.heard), (cb: finished, heard), preferLocal: false);
