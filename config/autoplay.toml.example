@@ -60,3 +60,23 @@ coalesce_seconds = 1.0
 # proceeds regardless. Was hardcoded as AUTO_SPEECH_NARRATION_WAIT_MAX
 # env var before; that env var still overrides this config field.
 narration_wait_max_seconds = 90.0
+
+# Spacing: real silences put into every clip before it is rendered (autoplay replies, speak calls and
+# the desk's notices alike). Plain spaces and blank lines make almost no pause in `say`, so these are
+# [[slnc N]] silences, in milliseconds; 0 leaves that kind of pause out. Text that already carries its
+# own [[slnc]] or [[rate]] keeps them: no pause is added next to one, and the rate only when it has none.
+# Where two pauses meet, the longer one is used, never both. Read fresh for every clip.
+[spacing]
+enabled = true          # false: text is spoken exactly as written
+rate = 165              # words a minute when the text sets none; 0 keeps the voice's own rate
+word_gap = 0            # a silence between every word; sounds choppy, so off by default
+comma = 250             # after a comma
+sentence = 600          # after . ! ? and …
+paragraph = 1500        # at a blank line
+line = 500              # at a single line break (list items, headings)
+colon = 400             # after : and ;
+dash = 350              # before a spaced dash
+phrase = 150            # before a clause word below, when no comma is there already
+phrase_words = ["but", "so", "because", "although", "which"]
+before_number = 100     # before a number in the middle of a sentence
+before_question = 900   # before a question that ends the clip

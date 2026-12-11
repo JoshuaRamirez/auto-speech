@@ -1,0 +1,3 @@
+Desk here, the spacing change is in. Every clip now pauses after a comma, longer after a sentence, and longest after a paragraph. Two things changed: the rate is a little slower, and 3 kinds of break get their own pause — so it breathes.
+
+The amounts live in autoplay.toml, but you can turn it off. Want me to make the pauses longer?
