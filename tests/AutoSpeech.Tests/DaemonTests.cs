@@ -3,8 +3,8 @@ using System.Text.Json.Nodes;
 namespace AutoSpeech.Tests;
 
 /// <summary>End-to-end tests of the daemon: the built binary runs as its own process in a private
-/// runtime folder and these tests talk to it over its Unix socket. It really speaks through the
-/// speakers, so lines are short and the class sits in the "audio" collection. Lines are sent with
+/// runtime folder and these tests talk to it over its Unix socket. It plays to the null sink at real
+/// speed (<see cref="QuietAudio"/>), so lines are short and the class sits in the "audio" collection. Lines are sent with
 /// hold=false so another app's sound on this Mac cannot hold them.</summary>
 [Collection("audio")]
 public sealed class DaemonTests : IClassFixture<DaemonHarness>
