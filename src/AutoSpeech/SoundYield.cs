@@ -220,6 +220,12 @@ public static class SoundYield
             else problems.Add($"[{Section}] meeting_hold should be true or false, got {Repr(mh)}");
         }
         var meetingApps = NameList(section, "meeting_apps", DefaultMeetingApps, problems);
+        // A file saved by an earlier build carries Chrome in its meeting apps; his answer of 10 Dec takes it out.
+        if (meetingApps.Any(IsChromeName))
+        {
+            meetingApps = [.. meetingApps.Where(a => !IsChromeName(a))];
+            problems.Add($"[{Section}] meeting_apps: Chrome using the microphone is never a meeting, so Chrome is left out (ignored)");
+        }
         var meetingSummary = DefaultMeetingSummary;
         if (section.TryGetValue("meeting_summary", out var ms))
         {
@@ -407,6 +413,12 @@ public static class SoundYield
     }
 
     public static bool IsException(Settings s, AudioProcess p) => Matches(s.Exceptions, p);
+
+    /// <summary>Chrome or one of its helpers, by bundle id or app name.</summary>
+    static bool IsChromeName(string name) =>
+        name.Equals("com.google.Chrome", StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("com.google.Chrome.", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("Google Chrome", StringComparison.OrdinalIgnoreCase);
     public static bool IsPlayer(Settings s, AudioProcess p) => Matches(s.Players, p);
     public static bool AlwaysHolds(AudioProcess p) => Matches(AlwaysHoldApps, p);
     public static bool IsMeetingApp(Settings s, AudioProcess p) => Matches(s.MeetingApps, p);
@@ -1010,7 +1022,8 @@ public static class SoundYield
             $"always hold (their sound holds speech whatever the lists say): {string.Join(", ", AlwaysHoldApps)}",
             $"longest hold: {G(s.MaxWaitSeconds)} s, then set aside as missed (auto-speech missed)",
             $"meeting hold: {meeting}",
-            $"meeting apps (an open microphone here is a meeting): {meetingApps}",            $"after a meeting: {(s.MeetingSummary ? "one spoken line says how many lines were missed" : "no summary line")}",
+            $"meeting apps (an open microphone here is a meeting): {meetingApps}",
+            $"after a meeting: {(s.MeetingSummary ? "one spoken line says how many lines were missed" : "no summary line")}",
             $"config: {where}",
         };
         lines.AddRange(s.Problems.Select(p => $"warning: {p}"));

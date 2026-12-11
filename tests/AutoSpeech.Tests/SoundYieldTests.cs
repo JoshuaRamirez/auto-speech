@@ -234,6 +234,22 @@ public sealed class SoundYieldTests
     }
 
     [Fact]
+    public void Chrome_in_a_saved_meeting_apps_list_is_left_out()
+    {
+        // A file saved by an earlier build wrote the whole default list, Chrome included.
+        var section = new Dictionary<string, object>
+        {
+            ["meeting_apps"] = new List<string> { "us.zoom.xos", "com.google.Chrome", "com.google.Chrome.helper" },
+        };
+        var s = SoundYield.FromSection(section);
+        Assert.Equal(["us.zoom.xos"], s.MeetingApps);
+        Assert.Contains(s.Problems, p => p.Contains("Chrome is left out", StringComparison.Ordinal));
+        var a = SoundYield.Classify(s,
+            [new(7, "com.google.Chrome.helper", "Google Chrome Helper", RunningOutput: false, RunningInput: true)], NoTable, 1, null, null);
+        Assert.False(a.InMeeting);
+    }
+
+    [Fact]
     public void MeetingSites_from_the_earlier_build_is_reported_as_gone()
     {
         var s = SoundYield.FromSection(new Dictionary<string, object> { ["meeting_sites"] = new List<string> { "meet.google.com" } });

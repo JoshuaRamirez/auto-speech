@@ -28,7 +28,9 @@ Webex, Discord); otherwise it is "microphone in use, not a meeting app"
 (his CrownTalk on a press, the system's speech daemon) and never holds.
 The meeting check runs before the exception list: Chrome is on his
 exception list for its videos, and Meet in Chrome must still read as a
-meeting. The device fallback cannot name a process, so it never declares a
+meeting. (Replaced 10 Dec 2026 by his answer "no: Chrome using the mic does
+not count as a meeting": Chrome is no longer a meeting app, and a saved
+`meeting_apps` that lists it has it left out.) The device fallback cannot name a process, so it never declares a
 meeting; without a process list he is not in a meeting (fail open, I-18.5).
 
 ### His own meeting mode: a time-boxed flag

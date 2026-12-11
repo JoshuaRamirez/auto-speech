@@ -41,7 +41,8 @@ public sealed class FeaturesTestEnv : IDisposable
         Environment.SetEnvironmentVariable("AUTO_SPEECH_TMP_ROOT", Runtime);
         Environment.SetEnvironmentVariable("AUTO_SPEECH_STATE_DIR", State);
         Environment.SetEnvironmentVariable("AUTO_SPEECH_CONFIG_DIR", Config);
-        Environment.SetEnvironmentVariable("AUTO_SPEECH_SOCKET", Path.Combine(Runtime, "d.sock"));    }
+        Environment.SetEnvironmentVariable("AUTO_SPEECH_SOCKET", Path.Combine(Runtime, "d.sock"));
+    }
 
     public void Dispose()
     {
