@@ -133,6 +133,22 @@ public sealed class AlarmE2ETests
     }
 
     [Fact]
+    public void Mute_silences_speech_but_never_the_alarm()
+    {
+        using var d = new E2EDaemonHarness();
+        var claude = Path.Combine(d.HomeDir, ".claude");
+        Directory.CreateDirectory(claude);
+        File.WriteAllText(Path.Combine(claude, "auto-speech.disabled"), "");
+
+        var spoken = d.Must(Wire.SpeakRequest(ShortText, Wire.DirectSpeak, "S", E2E.NewLineId("muted")));
+        Assert.Equal(true, Files.Bool(spoken, "muted"));
+
+        var alarm = E2E.NewLineId("alarm");
+        SpeakAlarm(d, alarm, ShortText);
+        Assert.Equal(Wire.Done, Files.Str(d.WaitSettled(alarm), Wire.State));
+    }
+
+    [Fact]
     public void A_wav_that_does_not_exist_is_refused()
     {
         using var d = new E2EDaemonHarness();

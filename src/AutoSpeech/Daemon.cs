@@ -307,8 +307,9 @@ public static partial class Daemon
             if (wav is null) return Error("speak", "text must be a non-empty string (or give wav)");
             text = "[sound " + Path.GetFileName(wav) + "]";
         }
-        if (Paths.Muted) return Ok("speak", new JsonObject { ["muted"] = true });
         var priority = Math.Clamp((int)(Files.Num(req, "priority") ?? 2), AlarmPriority, 4);
+        // Mute silences speech, never the alarm: the alarm exists to reach him.
+        if (Paths.Muted && priority != AlarmPriority) return Ok("speak", new JsonObject { ["muted"] = true });
         var lineId = Files.Str(req, "line_id");
         if (string.IsNullOrWhiteSpace(lineId)) lineId = "daemon-" + Guid.NewGuid().ToString("N")[..16];
         var now = Files.Now();
