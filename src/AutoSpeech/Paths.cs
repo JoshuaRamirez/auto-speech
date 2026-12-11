@@ -1,4 +1,4 @@
-namespace AutoSpeech;
+﻿namespace AutoSpeech;
 
 /// <summary>Every file and folder auto-speech reads or writes, in one place.
 /// AUTO_SPEECH_TMP_ROOT moves the runtime state (socket, pid, logs, and the state folder) so a test
@@ -40,6 +40,10 @@ public static class Paths
     public static string AutoplaySoloFile => Path.Combine(ClaudeDir, "auto-speech-autoplay-solo");
 
     public static bool Muted => File.Exists(MuteFile);
+
+    /// <summary>The daemon's in-flight record: the line playing (with how much was heard) and every queued line, kept
+    /// current while it runs and final at a clean stop, so the next daemon re-queues them.</summary>
+    public static string InflightFile => Path.Combine(StateDir, "inflight.json");
 
     public static string? Env(string name)
     {

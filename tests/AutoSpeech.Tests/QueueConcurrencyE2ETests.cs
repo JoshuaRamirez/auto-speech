@@ -218,10 +218,14 @@ internal sealed class E2EDaemonHarness : IDisposable
     public string LinesFile => Path.Combine(TmpRoot, Wire.StateDirName, Wire.LinesName);
     public string MissedFile => Path.Combine(TmpRoot, Wire.StateDirName, Wire.MissedName);
 
-    public E2EDaemonHarness(bool nullSink = true)
+    /// <param name="nullSink">Play to the null sink (the default; no test makes a sound).</param>
+    /// <param name="sameFoldersAs">Run on another harness's runtime and home folders (its state dir), as the next
+    /// daemon after a restart does; that harness keeps owning and deleting them.</param>
+    public E2EDaemonHarness(bool nullSink = true, E2EDaemonHarness? sameFoldersAs = null)
     {
-        TmpRoot = E2E.NewTempDir("ase2e-");
-        HomeDir = E2E.NewTempDir("aseh-");
+        OwnsFolders = sameFoldersAs is null;
+        TmpRoot = sameFoldersAs?.TmpRoot ?? E2E.NewTempDir("ase2e-");
+        HomeDir = sameFoldersAs?.HomeDir ?? E2E.NewTempDir("aseh-");
         var psi = E2E.StartInfo("daemon");
         ApplyEnvironment(psi, nullSink);
         _process = new Process { StartInfo = psi };
@@ -254,6 +258,9 @@ internal sealed class E2EDaemonHarness : IDisposable
     }
 
     public string Stderr { get { lock (_stderr) return _stderr.ToString(); } }
+
+
+    public bool OwnsFolders { get; init; }
 
     /// <summary>Fails the test at once (with the daemon's own words) when the daemon has exited.</summary>
     public void EnsureAlive()
@@ -319,6 +326,7 @@ internal sealed class E2EDaemonHarness : IDisposable
             // Never started or already gone.
         }
         _process.Dispose();
+        if (!OwnsFolders) return;
         foreach (var dir in new[] { TmpRoot, HomeDir })
         {
             try
@@ -330,6 +338,27 @@ internal sealed class E2EDaemonHarness : IDisposable
                 // A child still closing a file; the OS temp folder is swept anyway.
             }
         }
+    }
+
+
+    /// <summary>Send a signal ("TERM", "KILL", …) to this harness's own daemon, never any other process.</summary>
+    public void Signal(string signal)
+    {
+        if (_process.HasExited) return;
+        using var kill = Process.Start(new ProcessStartInfo("/bin/kill", ["-s", signal, _process.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)]) { UseShellExecute = false })!;
+        kill.WaitForExit();
+    }
+
+
+    /// <summary>Whether the daemon exited within the timeout.</summary>
+    public bool WaitExit(System.TimeSpan timeout) => _process.WaitForExit(timeout);
+
+
+    /// <summary>The daemon log in its private runtime folder.</summary>
+    public string LogText()
+    {
+        var log = Path.Combine(TmpRoot, "auto-speech-narrator-daemon.log");
+        return File.Exists(log) ? File.ReadAllText(log) : "";
     }
 }
 

@@ -25,6 +25,9 @@ public static partial class Daemon
     static readonly Dictionary<string, short[]> Pcm = [];
     static string? _lastGroup;
     static double _lastFinishedAt;
+    static string? _inflightShape;
+    static long _inflightHeard;
+    static Action? _requestStop;
     const double BreathSeconds = 0.35;
 
     public static void Log(string line) => Files.AppendLog(Paths.DaemonLog, line);
@@ -69,9 +72,18 @@ public static partial class Daemon
         listener.Listen(64);
 
         using var stop = new CancellationTokenSource();
-        AppDomain.CurrentDomain.ProcessExit += (_, _) => stop.Cancel();
-        Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.Cancel(); };
-        PosixSignalRegistration.Create(System.Runtime.InteropServices.PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; stop.Cancel(); });
+        var stopped = 0;
+        void RequestStop()
+        {
+            // ProcessExit also runs after Run returns, when stop is already disposed.
+            if (Interlocked.Exchange(ref stopped, 1) == 0) stop.Cancel();
+        }
+        _requestStop = RequestStop;
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => RequestStop();
+        Console.CancelKeyPress += (_, e) => { e.Cancel = true; RequestStop(); };
+        // Held for the whole run: a registration nobody references is finalized at the next collection, and then
+        // SIGTERM (launchctl bootout) kills the process outright, before the clean stop below (the 11 Dec cut).
+        using var sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; RequestStop(); });
 
         _ = Task.Run(() => AcceptLoop(listener, stop.Token));
         _ = Task.Run(async () =>
@@ -91,18 +103,25 @@ public static partial class Daemon
         {
         }
         Log("daemon stopping");
-        if (_current is not null) Ledger.Dropped(_current.LineId, "daemon stopped", AudioOut.StopClip());
-        foreach (var l in Queue) Ledger.Dropped(l.LineId, "daemon stopped");
+        KeepForNextDaemon();
         try { File.Delete(Paths.Socket); File.Delete(Paths.PidFile); } catch (IOException) { }
         return 0;
     }
 
-    /// <summary>Lines a previous daemon left queued or playing are settled as dropped; held lines become missed.</summary>
+    /// <summary>What a previous daemon left: the lines in its in-flight file come back (RestoreInflight); any other
+    /// line the ledger still shows queued or playing (no record of its words) is settled as dropped, a playing one as
+    /// cut short; held lines become missed.</summary>
     static void SettleLeftovers()
     {
+        var restored = RestoreInflight();
         foreach (var l in Ledger.Load().Where(l => Files.Str(l, "state") is "queued" or "playing"))
-            Ledger.Dropped(Files.Str(l, "line_id")!, "daemon restarted");
+        {
+            var id = Files.Str(l, "line_id")!;
+            if (restored.Contains(id)) continue;
+            Ledger.Dropped(id, "daemon restarted", 0, "", Files.Str(l, "state") == "playing");
+        }
         Missed.SettleHeld("daemon restarted");
+        SaveInflight(false);
     }
 
     static async Task AcceptLoop(Socket listener, CancellationToken ct)
@@ -169,6 +188,7 @@ public static partial class Daemon
                         break;
                 }
                 Pump();
+                SaveInflight(false);
             }
             catch (Exception e)
             {
@@ -285,11 +305,19 @@ public static partial class Daemon
                 return Error(action, "the C# daemon keeps no source-hash cache; speak the text instead");
             case "shutdown":
                 Log("shutdown requested over the socket");
-                _ = Task.Run(async () => { await Task.Delay(200); Environment.Exit(0); });
+                // The same clean stop as SIGTERM (lines kept for the next daemon), after this reply is sent.
+                _ = Task.Run(async () => { await Task.Delay(200); _requestStop?.Invoke(); });
                 return Ok(action, new JsonObject { ["pid"] = Environment.ProcessId });
             case "reload":
                 _config = QueueConfig.Load();
                 return Ok(action);
+            case "collect":
+                // Diagnostic: a full garbage collection with finalizers, what hours of running do to anything the
+                // daemon holds only weakly. Tests use it to stand in for a long-running daemon.
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+                return Ok(action, new JsonObject { ["heap_bytes"] = GC.GetTotalMemory(false) });
             default:
                 return Error(action, $"unknown action: {action}");
         }
@@ -756,4 +784,149 @@ public static partial class Daemon
     /// (cuts P2–P4, never an alarm) do; every other line queues behind the one playing.</summary>
     public static bool Preempts(int arriving, int playing) =>
         arriving == AlarmPriority ? playing > AlarmPriority : arriving == 1 && playing > 1;
+
+
+    /// <summary>The clean stop (SIGTERM, a socket shutdown): nothing is lost. The line playing is recorded cut short with
+    /// what was heard and kept to be played again from the start, every queued line is kept, and the in-flight file is
+    /// written final for the next daemon. A line that had already played to its end is recorded done instead.</summary>
+    private static void KeepForNextDaemon()
+    {
+        var cut = _current;
+        if (cut is not null)
+        {
+            var heard = AudioOut.StopClip();
+            if (Pcm.TryGetValue(cut.LineId, out var pcm) && !EndedShort(heard, (long)(Wav.Seconds(pcm.Length) * 1000)))
+            {
+                Ledger.Done(cut.LineId, heard);
+                if (!string.IsNullOrEmpty(cut.MissedId)) Missed.Remove(cut.MissedId);
+                _current = cut = null;
+            }
+            else
+            {
+                Ledger.Requeued(cut.LineId, heard);
+                cut.HeardMs = heard;
+            }
+        }
+        SaveInflight(true);
+        _current = null;
+        Log($"daemon stopped: kept {Queue.Count} line(s) for the next daemon" +
+            (cut is null ? "" : $", {cut.LineId} cut after {cut.HeardMs} ms and kept to play again"));
+    }
+
+
+    /// <summary>Bring back what the last daemon left in its in-flight file. After a clean stop every line is re-queued,
+    /// the one cut first (played again from the start, as a pre-empted line is). After a stop it could not handle
+    /// (SIGKILL, a crash) the line that was playing is recorded cut short with the last position the daemon wrote and
+    /// set aside as missed, so a line that brought the daemon down cannot do it again on its own; the queued lines are
+    /// re-queued. The usual stale rules apply to every re-queued line. Returns the line ids brought back.</summary>
+    private static HashSet<string> RestoreInflight()
+    {
+        var ids = new HashSet<string>();
+        if (Files.ReadJson(Paths.InflightFile) is not JsonObject file) return ids;
+        var clean = Files.Bool(file, "clean") == true;
+        var restored = new List<Line>();
+        if (file["playing"] is JsonObject playing && LineFrom(playing) is { } line)
+        {
+            ids.Add(line.LineId);
+            var heard = (long)(Files.Num(playing, "heard_ms") ?? 0);
+            line.HeardMs = heard;
+            if (clean)
+            {
+                // The stopping daemon recorded it re-queued; only an older record still shows it playing.
+                if (Files.Str(Ledger.Get(line.LineId), "state") == "playing") Ledger.Requeued(line.LineId, heard);
+                restored.Add(line);
+            }
+            else
+            {
+                var mid = line.WavPath is null ? Missed.Put(line, Missed.MissedStatus, "daemon died") : "";
+                Ledger.Dropped(line.LineId, "daemon died", heard, mid, cutShort: true);
+                Log($"daemon died while {line.LineId} played: cut after {heard} ms, set aside as missed {mid}");
+            }
+        }
+        foreach (var q in (file["queue"] as JsonArray ?? []).OfType<JsonObject>())
+        {
+            if (LineFrom(q) is not { } l || !ids.Add(l.LineId)) continue;
+            restored.Add(l);
+        }
+        var heldIds = Missed.Load().Where(m => Files.Str(m, "status") == Missed.Held).Select(m => Files.Str(m, "id")).ToHashSet();
+        foreach (var l in restored)
+        {
+            // Back in the queue, it is held again (under the same id) if it must be; not missed meanwhile.
+            if (heldIds.Contains(l.MissedId)) { Missed.Remove(l.MissedId); l.MissedId = ""; }
+            if (Ledger.Get(l.LineId) is null) Ledger.Admit(l.LineId, l.Text, Files.Now());
+            Queue.Add(l);
+        }
+        if (clean && restored.Count > 0 && file["playing"] is JsonObject) _lastGroup = ReplyGroup(restored[0]);
+        Log($"restored {restored.Count} line(s) left by the last daemon ({(clean ? "clean stop" : "it died")}): " +
+            string.Join(", ", restored.Select(l => l.LineId)));
+        return ids;
+    }
+
+
+    /// <summary>Keep the in-flight file current: rewritten when the line playing or the queue changes, and once a second
+    /// of play so a daemon that dies leaves the position it had reached; <paramref name="clean"/> marks the final write
+    /// of a clean stop.</summary>
+    private static void SaveInflight(bool clean)
+    {
+        // At a clean stop the clip is already stopped: what was heard is on the line.
+        var heard = _current is null ? 0 : clean ? _current.HeardMs : AudioOut.PositionMs;
+        var shape = (_current?.LineId ?? "-") + "|" + string.Join(",", Queue.Select(l => l.LineId));
+        if (!clean && shape == _inflightShape && (_current is null || heard - _inflightHeard < 1000)) return;
+        _inflightShape = shape;
+        _inflightHeard = heard;
+        var file = new JsonObject
+        {
+            ["version"] = 1,
+            ["pid"] = Environment.ProcessId,
+            ["written_at"] = Files.Now(),
+            ["clean"] = clean,
+            ["playing"] = _current is null ? null : LineJson(_current, heard),
+            ["queue"] = new JsonArray(Queue.Select(l => (JsonNode?)LineJson(l, l.HeardMs)).ToArray()),
+        };
+        try { Files.WriteJson(Paths.InflightFile, file); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log($"in-flight write failed: {e.Message}"); }
+    }
+
+
+    /// <summary>A line back from the in-flight file (a fresh queue number, in file order); null when it has no id or words.</summary>
+    private static Line? LineFrom(System.Text.Json.Nodes.JsonObject o)
+    {
+        var id = Files.Str(o, "line_id");
+        var text = Files.Str(o, "text");
+        if (string.IsNullOrEmpty(id) || text is null) return null;
+        return new Line
+        {
+            LineId = id,
+            Text = text,
+            Priority = (int)(Files.Num(o, "priority") ?? 2),
+            SessionId = Files.Str(o, "session_id"),
+            QueuedAt = Files.Num(o, "queued_at") ?? Files.Now(),
+            Seq = ++_seq,
+            Hold = Files.Bool(o, "hold") ?? true,
+            MissedId = Files.Str(o, "missed_id") ?? "",
+            Source = Files.Str(o, "source"),
+            OriginFile = Files.Str(o, "origin_file"),
+            Sender = Files.Str(o, "sender"),
+            WavPath = Files.Str(o, "wav"),
+            HeardMs = (long)(Files.Num(o, "heard_ms") ?? 0),
+        };
+    }
+
+
+    /// <summary>A line as the in-flight file keeps it: everything needed to queue it again, words in full.</summary>
+    private static JsonObject LineJson(AutoSpeech.Line line, long heard) => new()
+    {
+        ["line_id"] = line.LineId,
+        ["text"] = line.Text,
+        ["priority"] = line.Priority,
+        ["session_id"] = line.SessionId,
+        ["queued_at"] = line.QueuedAt,
+        ["hold"] = line.Hold,
+        ["missed_id"] = line.MissedId,
+        ["source"] = line.Source,
+        ["origin_file"] = line.OriginFile,
+        ["sender"] = line.Sender,
+        ["wav"] = line.WavPath,
+        ["heard_ms"] = heard,
+    };
 }

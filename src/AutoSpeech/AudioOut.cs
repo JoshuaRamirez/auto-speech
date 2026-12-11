@@ -151,8 +151,17 @@ public static unsafe class AudioOut
     /// <summary>The handle the null sink stands in for an AudioQueue with; never a real queue.</summary>
     const nint NullQueue = -1;
 
-    /// <summary>AUTO_SPEECH_SINK=null: play to nothing at real speed. Tests set it so no test makes a sound.</summary>
-    internal static bool NullSinkRequested => Environment.GetEnvironmentVariable("AUTO_SPEECH_SINK") == "null";
+    /// <summary>Play to nothing at real speed: when AUTO_SPEECH_SINK=null, and always for a test instance (one started
+    /// with its own AUTO_SPEECH_TMP_ROOT or AUTO_SPEECH_HOME) unless AUTO_SPEECH_LIVE_AUDIO=1 asks for the real speaker
+    /// explicitly. So a test daemon cannot make a sound by mistake ("kill all the testing audio", 11 Dec 2026).</summary>
+    internal static bool NullSinkRequested => SinkIsNull(
+        Environment.GetEnvironmentVariable("AUTO_SPEECH_SINK"),
+        Paths.Env("AUTO_SPEECH_TMP_ROOT") is not null || Paths.Env("AUTO_SPEECH_HOME") is not null,
+        Environment.GetEnvironmentVariable("AUTO_SPEECH_LIVE_AUDIO"));
+
+    /// <summary>The guard behind <see cref="NullSinkRequested"/>, from its three inputs.</summary>
+    internal static bool SinkIsNull(string? sink, bool testInstance, string? liveAudio) =>
+        sink == "null" || (testInstance && liveAudio != "1");
 
     static Thread? nullClock;
 

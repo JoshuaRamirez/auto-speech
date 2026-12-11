@@ -91,8 +91,10 @@ public static class Ledger
         r["cut_short"] = false;
     });
 
-    /// <summary>A line that did not finish: dropped, with how much of it was heard.</summary>
-    public static void Dropped(string lineId, string reason, long heardMs = 0, string missedId = "") => Move(lineId, (r, now) =>
+    /// <summary>A line that did not finish: dropped, with how much of it was heard. Cut short when some of it was heard,
+    /// unless <paramref name="cutShort"/> says otherwise (a line playing when its daemon died is cut short even when
+    /// no position was recorded yet).</summary>
+    public static void Dropped(string lineId, string reason, long heardMs = 0, string missedId = "", bool? cutShort = null) => Move(lineId, (r, now) =>
     {
         if (Files.Str(r, "state") == "done") return;
         r["state"] = "dropped";
@@ -100,7 +102,7 @@ public static class Ledger
         r["reason"] = string.IsNullOrEmpty(reason) ? "failed" : reason;
         r["in_pass"] = false;
         r["heard_ms"] = heardMs;
-        r["cut_short"] = heardMs > 0;
+        r["cut_short"] = cutShort ?? heardMs > 0;
         if (!string.IsNullOrEmpty(missedId)) r["missed_id"] = missedId;
     });
 
