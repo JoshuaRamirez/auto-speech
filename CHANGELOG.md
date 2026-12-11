@@ -10,6 +10,13 @@ The Chrome extension under `chrome-extension/` is versioned independently
 ## [Unreleased]
 
 ### Changed
+- **Chrome using the microphone is never a meeting (2026-12-10).** His own answer, 10 Dec: "no: Chrome
+  using the mic does not count as a meeting". This replaces the meeting-site rule below: Chrome is off the
+  default `meeting_apps`, its tabs are no longer read, and the `meeting_sites` key is gone (an old
+  settings file that still has it is told so and the key is ignored). Zoom, Teams and FaceTime's own apps
+  still count as meetings. His other answer, "yes: my exceptions list overrides Chrome's hold on speech",
+  is the first rule below and stays. Re-judged on 2 Dec's log: all 59 lines set aside that day would
+  have played.
 - **Chrome: the exceptions list wins, and its microphone is a meeting only on a meeting site
   (2026-12-07).** Answers to the two Chrome questions of 2 Dec, the relay's defaults on his words "desk
   contrivances are petty blockers for you to clear". First, an app on the sound-yield exceptions list no

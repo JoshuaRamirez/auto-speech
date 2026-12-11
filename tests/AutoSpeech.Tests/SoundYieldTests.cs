@@ -209,47 +209,36 @@ public sealed class SoundYieldTests
         Assert.Single(b.Blockers);
     }
 
-    [Theory]
-    [InlineData("teams.cloud.microsoft", true)] // a tab on a meeting site: a call
-    [InlineData(null, true)]                    // tabs unreadable: the safe side, as before
-    [InlineData("", false)]                     // no meeting tab: dictation or a voice chat, not a meeting
-    public void Classify_ChromeMicIsAMeetingOnlyWithAMeetingTab(string? tabHost, bool meeting)
-    {
-        var s = new SoundYield.Settings { Exceptions = ["com.google.Chrome"] };
-        SoundYield.AudioProcess[] playing = [new(7, "com.google.Chrome.helper", "Google Chrome Helper", RunningOutput: true, RunningInput: true)];
-        var a = SoundYield.Classify(s, playing, NoTable, 1, null, null, tabHost);
-        Assert.Equal(meeting, a.InMeeting);
-        Assert.Equal(meeting, a.Hold); // not a meeting and on the exception list: speech plays
-        if (!meeting) Assert.Single(a.Excepted);
-    }
-
     [Fact]
-    public void Classify_ChromeMicWithoutMeetingTabAndNoOutputIsJustTheMic()
+    public void Classify_ChromeUsingTheMicIsNeverAMeeting()
     {
-        var a = SoundYield.Classify(new SoundYield.Settings(),
-            [new(7, "com.google.Chrome.helper", "Google Chrome Helper", RunningOutput: false, RunningInput: true)], NoTable, 1, null, null, "");
+        // His words, 10 Dec 2026: "no: Chrome using the mic does not count as a meeting".
+        Assert.DoesNotContain(SoundYield.DefaultMeetingApps, a => a.StartsWith("com.google.Chrome", StringComparison.Ordinal));
+
+        // With the microphone and sound, and on his exception list: no meeting, no hold, speech plays.
+        var excepted = new SoundYield.Settings { Exceptions = ["com.google.Chrome"] };
+        var a = SoundYield.Classify(excepted,
+            [new(7, "com.google.Chrome.helper", "Google Chrome Helper", RunningOutput: true, RunningInput: true)], NoTable, 1, null, null);
+        Assert.False(a.InMeeting);
         Assert.False(a.Hold);
-        Assert.Single(a.Mic);
-        Assert.Contains("no tab is on a meeting site", SoundYield.FormatAssessment(a, 0));
+        Assert.Single(a.Excepted);
+
+        // The microphone alone (dictation, a voice chat): only the mic, nothing holds.
+        var micOnly = SoundYield.Classify(new SoundYield.Settings(),
+            [new(7, "com.google.Chrome.helper", "Google Chrome Helper", RunningOutput: false, RunningInput: true)], NoTable, 1, null, null);
+        Assert.False(micOnly.Hold);
+        Assert.Single(micOnly.Mic);
+
+        // Zoom's own app with the microphone is still a meeting.
+        Assert.True(SoundYield.Classify(new SoundYield.Settings(), [new(5, "us.zoom.xos", "zoom", true, true)], NoTable, 1, null, null).InMeeting);
     }
 
     [Fact]
-    public void Classify_OtherMeetingAppsIgnoreTheChromeTabCheck()
+    public void MeetingSites_from_the_earlier_build_is_reported_as_gone()
     {
-        // Zoom's own app with the microphone is a meeting whatever Chrome's tabs show.
-        var a = SoundYield.Classify(new SoundYield.Settings(), [new(5, "us.zoom.xos", "zoom", true, true)], NoTable, 1, null, null, "");
-        Assert.True(a.InMeeting);
-    }
-
-    [Fact]
-    public void MeetingSites_ReadAndWrittenInTheSettingsFile()
-    {
-        var section = new Dictionary<string, object> { ["meeting_sites"] = new List<string> { "meet.example.org" } };
-        var s = SoundYield.FromSection(section);
-        Assert.Empty(s.Problems);
-        Assert.Equal(["meet.example.org"], s.MeetingSites);
-        Assert.Contains("meeting_sites = [\"meet.example.org\"]", SoundYield.ToToml(s));
-        Assert.Contains("teams.microsoft.com", new SoundYield.Settings().MeetingSites);
+        var s = SoundYield.FromSection(new Dictionary<string, object> { ["meeting_sites"] = new List<string> { "meet.google.com" } });
+        Assert.Contains(s.Problems, p => p.Contains("meeting_sites is gone", StringComparison.Ordinal));
+        Assert.DoesNotContain("meeting_sites", SoundYield.ToToml(s));
     }
 
     [Fact]
