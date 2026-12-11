@@ -21,7 +21,6 @@ public sealed class FeaturesTestEnv : IDisposable
         "AUTO_SPEECH_STATE_DIR",
         "AUTO_SPEECH_CONFIG_DIR",
         "AUTO_SPEECH_SOCKET",
-        ChromeTabs.ChromeDirEnv,
     ];
 
     readonly Dictionary<string, string?> saved = [];
@@ -43,8 +42,6 @@ public sealed class FeaturesTestEnv : IDisposable
         Environment.SetEnvironmentVariable("AUTO_SPEECH_STATE_DIR", State);
         Environment.SetEnvironmentVariable("AUTO_SPEECH_CONFIG_DIR", Config);
         Environment.SetEnvironmentVariable("AUTO_SPEECH_SOCKET", Path.Combine(Runtime, "d.sock"));
-        // A live yield check must never read the real Chrome profile (nor bump ChromeTabs.Reads under another test).
-        Environment.SetEnvironmentVariable(ChromeTabs.ChromeDirEnv, Path.Combine(Root, "chrome"));
     }
 
     public void Dispose()

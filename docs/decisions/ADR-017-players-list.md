@@ -111,7 +111,10 @@ and a line still held at the longest wait goes to the missed list, where
 the Spoken Transcript app plays it (`missed --play`). The exception and
 players lists do not apply to it. This is in code, not settings: his
 config is unchanged and no setting turns it off. The meeting check still
-comes first, so Meet in Chrome stays a meeting.
+comes first, so Meet in Chrome stays a meeting. (Replaced: on 7 Dec his
+exceptions list was made to win over this hold, and on 10 Dec his answer "no:
+Chrome using the mic does not count as a meeting" took Chrome out of the
+meeting apps.)
 
 The cost is the one this ADR names above: Core Audio cannot tell
 Chrome's read-aloud from a silent open stream in a tab, so a silent
