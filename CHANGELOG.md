@@ -15,7 +15,10 @@ The Chrome extension under `chrome-extension/` is versioned independently
   Spoken Content default (here the Siri voice com.apple.siri.natural.Aaron). It was the only such clip in a
   week of 1,996, and the spacing markup was not the cause. Each rendered chunk's median pitch is now measured
   against two reference renders of a probe sentence, the default voice and Samantha, made once to files
-  and never played. A chunk nearer Samantha is rendered again, up to three renders. Spacing is unchanged.
+  and never played. The references are made in the background when the daemon starts. A clip never waits
+  for them; until they are ready it is marked unchecked. A chunk nearer Samantha is rendered again, up to
+  three renders. Spacing is unchanged. Where the default voice itself sounds like Samantha (a CI runner),
+  the check cannot tell the voices apart and marks clips unchecked.
   Each history entry now records `voice` (the default voice's name), `voice_check`
   (`default`, `fallback` or `unchecked`), `voice_pitch_hz` and `voice_renders`.
 

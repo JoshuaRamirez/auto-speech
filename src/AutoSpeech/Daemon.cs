@@ -64,6 +64,7 @@ public static partial class Daemon
         Directory.CreateDirectory(Paths.StateDir);
         File.WriteAllText(Paths.PidFile, Environment.ProcessId.ToString());
         Log($"daemon start pid={Environment.ProcessId} socket={Paths.Socket} state={Paths.StateDir}");
+        VoiceCheck.Warm();
         SettleLeftovers();
 
         try { File.Delete(Paths.Socket); } catch (IOException) { }

@@ -14,7 +14,11 @@ public sealed class DefaultVoiceTests : IDisposable
 
     const string Text = "All seven boards are open in Preview, together in one window with thumbnails down the side.";
 
-    public DefaultVoiceTests() => Directory.CreateDirectory(_dir);
+    public DefaultVoiceTests()
+    {
+        Directory.CreateDirectory(_dir);
+        VoiceCheck.Reset();
+    }
 
     public void Dispose()
     {
@@ -24,16 +28,24 @@ public sealed class DefaultVoiceTests : IDisposable
         env.Dispose();
     }
 
-    /// <summary>A `say` that renders its first clip (a -f text file) in Samantha, as the failing call did,
-    /// and every later call as the real say does.</summary>
+    /// <summary>The stand-in's default voice: a voice on every Mac and nothing like Samantha, so the test holds
+    /// whatever this machine's own default is (a CI runner's default sounds like Samantha).</summary>
+    const string StandInDefault = "Fred";
+
+    /// <summary>A `say` whose default (no -v) is <see cref="StandInDefault"/>, and that renders its first clip in
+    /// Samantha, as the failing call did. Calls naming a voice (the fallback probe) and the voice check's own
+    /// probe sentence are passed through as they are.</summary>
     string SayFallingBackOnce()
     {
         var marker = Path.Combine(_dir, "fell-back");
         var script = Path.Combine(_dir, "say");
         File.WriteAllText(script,
             "#!/bin/bash\n" +
-            $"if [[ \" $* \" == *\" -f \"* && ! -e '{marker}' ]]; then touch '{marker}'; exec /usr/bin/say -v Samantha \"$@\"; fi\n" +
-            "exec /usr/bin/say \"$@\"\n");
+            "file=''; named=0; prev=''\n" +
+            "for a in \"$@\"; do [[ $prev == -f ]] && file=$a; [[ $a == -v ]] && named=1; prev=$a; done\n" +
+            "if (( named )); then exec /usr/bin/say \"$@\"; fi\n" +
+            $"if [[ -n $file ]] && ! grep -q 'voice check' \"$file\" && [[ ! -e '{marker}' ]]; then touch '{marker}'; exec /usr/bin/say -v Samantha \"$@\"; fi\n" +
+            $"exec /usr/bin/say -v {StandInDefault} \"$@\"\n");
         File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         return script;
     }
@@ -77,12 +89,11 @@ public sealed class DefaultVoiceTests : IDisposable
     [Fact]
     public async Task A_clip_say_rendered_in_the_fallback_voice_is_rendered_again_in_the_default_voice()
     {
-        var defaultPitch = Pitch(RenderDirect(null));
+        var defaultPitch = Pitch(RenderDirect(StandInDefault));
         var fallbackPitch = Pitch(RenderDirect("Samantha"));
-        Assert.True(Math.Abs(Math.Log(defaultPitch / fallbackPitch)) > 0.2,
-            $"this Mac's default voice ({defaultPitch:0} Hz) sounds like Samantha ({fallbackPitch:0} Hz); the check cannot tell them apart here");
 
         Synth.SayPath = SayFallingBackOnce();
+        await VoiceCheck.Warm();
         var pcm = await Synth.RenderAsync(Text, CancellationToken.None);
 
         var got = Pitch(pcm);
@@ -94,11 +105,22 @@ public sealed class DefaultVoiceTests : IDisposable
     public async Task The_render_reports_the_default_voice_and_how_many_tries_it_took()
     {
         Synth.SayPath = SayFallingBackOnce();
+        await VoiceCheck.Warm();
         var r = await Synth.RenderWithVoiceAsync(Text, CancellationToken.None);
         Assert.Equal(VoiceCheck.Verdict.Default, r.Voice.Result);
         Assert.Equal(2, r.Voice.Tries);
         Assert.False(string.IsNullOrWhiteSpace(r.Voice.Name));
         Assert.DoesNotContain("Samantha", r.Voice.Name);
+    }
+
+    [Fact]
+    public async Task A_clip_never_waits_for_the_references_and_is_unchecked_until_they_are_made()
+    {
+        Synth.SayPath = SayFallingBackOnce();
+        VoiceCheck.Reset();
+        var (result, _) = await VoiceCheck.CheckAsync(new short[Wav.SampleRate], CancellationToken.None);
+        Assert.Equal(VoiceCheck.Verdict.Unchecked, result);
+        await VoiceCheck.Warm();
     }
 
     [Fact]

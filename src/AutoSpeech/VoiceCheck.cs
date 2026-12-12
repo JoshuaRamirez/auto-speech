@@ -30,10 +30,33 @@ public static class VoiceCheck
     const string Probe = "This is the voice check. All seven boards are open, together in one window, with thumbnails down the side.";
 
     static readonly SemaphoreSlim RefGate = new(1, 1);
+    static readonly object Sync = new();
     static (string Voice, double DefaultHz, double FallbackHz)? _refs;
+    static Task? _warming;
+    static (string Name, DateTime At)? _name;
 
-    /// <summary>Forget the cached references (tests, and a change of the default voice).</summary>
-    public static void Reset() => _refs = null;
+    /// <summary>Forget the cached references and voice name (tests).</summary>
+    public static void Reset()
+    {
+        lock (Sync) { _refs = null; _warming = null; _name = null; }
+    }
+
+    /// <summary>Start making the references in the background (the daemon calls this at start), unless they
+    /// are made for the current default voice or already being made. A clip never waits for them.</summary>
+    public static Task Warm()
+    {
+        lock (Sync)
+        {
+            if (_warming is { IsCompleted: false }) return _warming;
+            if (_refs is { } r && r.Voice == DefaultVoiceName()) return Task.CompletedTask;
+            _warming = Task.Run(async () =>
+            {
+                try { await ReferencesAsync(CancellationToken.None); }
+                catch (Exception e) { Daemon.Log($"voice check references could not be made: {e.Message}"); }
+            });
+            return _warming;
+        }
+    }
 
     /// <summary>Median pitch (Hz) of the voiced 40 ms frames, by autocorrelation over 60 to 400 Hz, and how many
     /// voiced frames there were. At most ~240 frames are looked at, spread over the clip, so a long clip
@@ -77,19 +100,26 @@ public static class VoiceCheck
         return Math.Abs(Math.Log(hz / defaultHz)) <= Math.Abs(Math.Log(hz / fallbackHz)) ? Verdict.Default : Verdict.Fallback;
     }
 
-    /// <summary>Check one rendered clip. Never throws: a check that cannot run is Unchecked.</summary>
-    public static async Task<(Verdict Result, double Hz)> CheckAsync(short[] pcm, CancellationToken ct)
+    /// <summary>Check one rendered clip against the references made so far. Never waits for them and never
+    /// throws: with no references yet (they are started here if need be) or a check that cannot run, the
+    /// clip is Unchecked.</summary>
+    public static Task<(Verdict Result, double Hz)> CheckAsync(short[] pcm, CancellationToken ct)
     {
         try
         {
-            var refs = await ReferencesAsync(ct);
             var (hz, voiced) = MedianPitch(pcm, Wav.SampleRate);
-            return refs is null ? (Verdict.Unchecked, hz) : (Judge(hz, voiced, refs.Value.DefaultHz, refs.Value.FallbackHz), hz);
+            var refs = _refs;
+            if (refs is null || refs.Value.Voice != DefaultVoiceName())
+            {
+                Warm();
+                return Task.FromResult((Verdict.Unchecked, hz));
+            }
+            return Task.FromResult((Judge(hz, voiced, refs.Value.DefaultHz, refs.Value.FallbackHz), hz));
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
             Daemon.Log($"voice check could not run: {e.Message}");
-            return (Verdict.Unchecked, 0);
+            return Task.FromResult((Verdict.Unchecked, 0.0));
         }
     }
 
@@ -120,8 +150,18 @@ public static class VoiceCheck
     }
 
     /// <summary>The Spoken Content default voice for English, as macOS keeps it in com.apple.Accessibility
-    /// (SpokenContentDefaultVoiceSelectionsByLanguage); "system default" when it cannot be read.</summary>
+    /// (SpokenContentDefaultVoiceSelectionsByLanguage); "system default" when it cannot be read. Read at most
+    /// once a minute.</summary>
     public static string DefaultVoiceName()
+    {
+        lock (Sync)
+            if (_name is { } n && DateTime.UtcNow - n.At < TimeSpan.FromMinutes(1)) return n.Name;
+        var name = ReadDefaultVoiceName();
+        lock (Sync) _name = (name, DateTime.UtcNow);
+        return name;
+    }
+
+    static string ReadDefaultVoiceName()
     {
         try
         {
