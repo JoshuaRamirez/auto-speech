@@ -64,6 +64,7 @@ public static partial class Daemon
         Directory.CreateDirectory(Paths.StateDir);
         File.WriteAllText(Paths.PidFile, Environment.ProcessId.ToString());
         Log($"daemon start pid={Environment.ProcessId} socket={Paths.Socket} state={Paths.StateDir}");
+        VoiceCheck.Warm();
         SettleLeftovers();
 
         try { File.Delete(Paths.Socket); } catch (IOException) { }
@@ -711,7 +712,12 @@ public static partial class Daemon
             line.Spoken = prefix is null ? line.Text : prefix + " " + line.Text;
             Ledger.SynthStarted(line.LineId);
             var spoken = line.Spoken;
-            line.Render = Task.Run(() => Synth.RenderAsync(spoken, CancellationToken.None));
+            line.Render = Task.Run(async () =>
+            {
+                var (pcm, voice) = await Synth.RenderWithVoiceAsync(spoken, CancellationToken.None);
+                line.Voice = voice;
+                return pcm;
+            });
         }
         line.Render.ContinueWith(_ => Inbox.Writer.TryWrite(new Msg("rendered")), TaskScheduler.Default);
     }
