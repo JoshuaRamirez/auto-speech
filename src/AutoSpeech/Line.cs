@@ -1,4 +1,4 @@
-namespace AutoSpeech;
+﻿namespace AutoSpeech;
 
 /// <summary>One line of speech as the daemon holds it, from the moment it is queued until it is
 /// heard in full, cut short, or set aside.</summary>
@@ -27,6 +27,9 @@ public sealed class Line
     public long HeardMs { get; set; }
     public double HoldStartedAt { get; set; }
     public List<string> HeldFor { get; set; } = [];
+
+    /// <summary>The voice the rendered clip came out in, set when its render finishes (null for a WAV played as is).</summary>
+    public VoiceCheck.Outcome? Voice { get; set; }
 
     public static string PriorityName(int p) => p switch
     {

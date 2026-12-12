@@ -47,6 +47,14 @@ public static class History
             ["line_id"] = line.LineId,
         };
         var extra = new JsonObject { ["heard_ms"] = heardMs, ["cut_short"] = cutShort };
+        // The voice the clip actually came out in (VoiceCheck): its name, the check's verdict, pitch and renders.
+        if (line.Voice is { } v)
+        {
+            extra["voice"] = v.Name;
+            extra["voice_check"] = v.Result.ToString().ToLowerInvariant();
+            extra["voice_pitch_hz"] = v.PitchHz;
+            extra["voice_renders"] = v.Tries;
+        }
         return SpeechHistory.ArchivePcm(pcm, meta, settings.MaxGb, extra);
     }
 

@@ -9,6 +9,16 @@ The Chrome extension under `chrome-extension/` is versioned independently
 
 ## [Unreleased]
 
+### Fixed
+- **Every clip is in the system default voice (2026-12-11).** At 16:59 one autoplay clip came out in
+  compact Samantha, the old voice `say` falls back to, silently and with exit 0, when it cannot load the
+  Spoken Content default (here the Siri voice com.apple.siri.natural.Aaron). It was the only such clip in a
+  week of 1,996, and the spacing markup was not the cause. Each rendered chunk's median pitch is now measured
+  against two reference renders of a probe sentence, the default voice and Samantha, made once to files
+  and never played. A chunk nearer Samantha is rendered again, up to three renders. Spacing is unchanged.
+  Each history entry now records `voice` (the default voice's name), `voice_check`
+  (`default`, `fallback` or `unchecked`), `voice_pitch_hz` and `voice_renders`.
+
 ### Added
 - **An alarm priority, and a line can be a WAV file (2026-12-11).** Priority 0 is the alarm: it cuts
   whatever is playing (the cut line goes back in the queue and plays after it), plays first, and is never

@@ -18,23 +18,51 @@ public static partial class Synth
     private static partial Regex RateMarker();
 
     public static async Task<short[]> RenderAsync(string text, CancellationToken ct)
+        => (await RenderWithVoiceAsync(text, ct)).Pcm;
+
+    /// <summary>Render <paramref name="text"/> and report the voice it came out in (<see cref="VoiceCheck"/>):
+    /// the default voice's name, the worst verdict over the chunks, the pitch and the most tries a chunk took.</summary>
+    public static async Task<(short[] Pcm, VoiceCheck.Outcome Voice)> RenderWithVoiceAsync(string text, CancellationToken ct)
     {
         var chunks = Split(Spacing.ForSpeech(text));
-        if (chunks.Count == 1) return await RenderChunkAsync(chunks[0], ct);
         using var gate = new SemaphoreSlim(Parallel);
         var tasks = chunks.Select(async c =>
         {
             await gate.WaitAsync(ct);
-            try { return await RenderChunkAsync(c, ct); }
+            try { return await RenderCheckedChunkAsync(c, ct); }
             finally { gate.Release(); }
         }).ToList();
         var parts = await Task.WhenAll(tasks);
-        var total = parts.Sum(p => p.Length);
+        var total = parts.Sum(p => p.Pcm.Length);
         var all = new short[total];
         var at = 0;
-        foreach (var p in parts) { p.CopyTo(all, at); at += p.Length; }
-        return all;
+        foreach (var p in parts) { p.Pcm.CopyTo(all, at); at += p.Pcm.Length; }
+        var worst = parts.Select(p => p.Result).Max();
+        var pitch = parts.Where(p => p.Hz > 0).Select(p => p.Hz).DefaultIfEmpty(0).Average();
+        return (all, new VoiceCheck.Outcome(VoiceCheck.DefaultVoiceName(), worst, Math.Round(pitch, 1), parts.Max(p => p.Tries)));
     }
+
+    /// <summary>One chunk, rendered and checked; a chunk in the fallback voice is rendered again, up to
+    /// <see cref="VoiceCheck.MaxTries"/> renders in all, and the last render is kept whatever it sounds like.</summary>
+    static async Task<(short[] Pcm, VoiceCheck.Verdict Result, double Hz, int Tries)> RenderCheckedChunkAsync(string text, CancellationToken ct)
+    {
+        for (var tries = 1; ; tries++)
+        {
+            var pcm = await RenderChunkAsync(text, null, ct);
+            var (verdict, hz) = await VoiceCheck.CheckAsync(pcm, ct);
+            if (verdict != VoiceCheck.Verdict.Fallback || tries >= VoiceCheck.MaxTries)
+            {
+                if (verdict == VoiceCheck.Verdict.Fallback)
+                    Daemon.Log($"say kept falling back to {VoiceCheck.FallbackVoice} ({hz:0} Hz) after {tries} renders; playing the last: {Preview(text)}");
+                return (pcm, verdict, hz, tries);
+            }
+            Daemon.Log($"say fell back to {VoiceCheck.FallbackVoice} ({hz:0} Hz, render {tries}); rendering again in the default voice: {Preview(text)}");
+        }
+    }
+
+    /// <summary>A reference render for <see cref="VoiceCheck"/>, to a file only, never played. <paramref name="voice"/>
+    /// null is the system default; the fallback probe is the one place a voice is named.</summary>
+    public static Task<short[]> RenderProbeAsync(string text, string? voice, CancellationToken ct) => RenderChunkAsync(text, voice, ct);
 
     /// <summary>Split at blank lines, then sentence ends, into pieces of at most ~ChunkChars, each
     /// prefixed with the last [[rate N]] seen before it.</summary>
@@ -84,7 +112,7 @@ public static partial class Synth
         if (piece.Length > 0) yield return piece;
     }
 
-    static async Task<short[]> RenderChunkAsync(string text, CancellationToken ct)
+    static async Task<short[]> RenderChunkAsync(string text, string? voice, CancellationToken ct)
     {
         Directory.CreateDirectory(Paths.SynthDir);
         var stem = Path.Combine(Paths.SynthDir, "cs_" + Guid.NewGuid().ToString("N")[..10]);
@@ -98,7 +126,7 @@ public static partial class Synth
             {
                 try
                 {
-                    await RunSayAsync(txt, wav, timeout, ct);
+                    await RunSayAsync(txt, wav, voice, timeout, ct);
                     return Wav.ReadMono(wav);
                 }
                 catch (TimeoutException) when (attempt < 2)
@@ -114,7 +142,7 @@ public static partial class Synth
         }
     }
 
-    static async Task RunSayAsync(string txtPath, string wavPath, TimeSpan timeout, CancellationToken ct)
+    static async Task RunSayAsync(string txtPath, string wavPath, string? voice, TimeSpan timeout, CancellationToken ct)
     {
         var psi = new ProcessStartInfo(SayPath)
         {
@@ -124,6 +152,7 @@ public static partial class Synth
         };
         foreach (var a in new[] { "--file-format=WAVE", $"--data-format=LEI16@{Wav.SampleRate}", "-o", wavPath, "-f", txtPath })
             psi.ArgumentList.Add(a);
+        if (voice is not null) { psi.ArgumentList.Add("-v"); psi.ArgumentList.Add(voice); }
         using var p = Process.Start(psi) ?? throw new InvalidOperationException("could not start say");
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(timeout);
