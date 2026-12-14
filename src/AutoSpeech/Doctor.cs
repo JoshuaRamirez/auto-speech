@@ -339,7 +339,7 @@ public static class Doctor
         var tmp = Path.Combine(Path.GetTempPath(), $"auto-speech-doctor-{Environment.ProcessId}-{Guid.NewGuid():N}.wav");
         try
         {
-            Client.Run(Synth.SayPath, "-o", tmp, "--data-format=LEI16@22050", "auto-speech doctor check");
+            Client.Run(Synth.SayPath, "-o", tmp, $"--data-format=LEI16@{Wav.SampleRate}", "auto-speech doctor check");
             if (!File.Exists(tmp)) return WavCheck(null, 0);
             var length = new FileInfo(tmp).Length;
             var head = new byte[12];

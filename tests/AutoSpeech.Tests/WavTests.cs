@@ -49,12 +49,14 @@ public sealed class WavTests : IDisposable
     }
 
     [Fact]
-    public void Write_then_read_round_trips_mono_at_24k()
+    public void Write_then_read_round_trips_mono_at_48k()
     {
         var path = env.PathIn("out/a.wav");
-        var samples = Ramp(24000);
+        var samples = Ramp(Wav.SampleRate);
         Wav.WriteMono(path, samples);
-        Assert.Equal(44 + samples.Length * 2, new FileInfo(path).Length);
+        var bytes = File.ReadAllBytes(path);
+        Assert.Equal(44 + samples.Length * 2, bytes.Length);
+        Assert.Equal(48000u, BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(24, 4)));
         Assert.False(File.Exists(path + ".partial"));
         Assert.Equal(samples, Wav.ReadMono(path));
     }
@@ -86,13 +88,26 @@ public sealed class WavTests : IDisposable
     }
 
     [Fact]
-    public void Read_48k_resamples_to_24k_half_length()
+    public void Read_24k_resamples_to_48k_double_length()
     {
-        var path = env.PathIn("48k.wav");
-        var samples = Ramp(48000);
-        Wav.WriteMono(path, samples, 48000);
+        var path = env.PathIn("24k.wav");
+        var samples = Ramp(24000);
+        Wav.WriteMono(path, samples, 24000);
         var read = Wav.ReadMono(path);
-        Assert.Equal(24000, read.Length);
+        Assert.Equal(48000, read.Length);
+        Assert.Equal(samples[0], read[0]);
+        Assert.Equal(samples[1], read[2]);
+        Assert.Equal(samples[100], read[200]);
+    }
+
+    [Fact]
+    public void Read_96k_resamples_to_48k_half_length()
+    {
+        var path = env.PathIn("96k.wav");
+        var samples = Ramp(96000);
+        Wav.WriteMono(path, samples, 96000);
+        var read = Wav.ReadMono(path);
+        Assert.Equal(48000, read.Length);
         Assert.Equal(samples[0], read[0]);
         Assert.Equal(samples[2], read[1]);
         Assert.Equal(samples[200], read[100]);
@@ -124,5 +139,9 @@ public sealed class WavTests : IDisposable
     }
 
     [Fact]
-    public void Seconds_uses_sample_rate() => Assert.Equal(1.5, Wav.Seconds(36000));
+    public void Seconds_uses_sample_rate()
+    {
+        Assert.Equal(48000, Wav.SampleRate);
+        Assert.Equal(1.5, Wav.Seconds(72000));
+    }
 }

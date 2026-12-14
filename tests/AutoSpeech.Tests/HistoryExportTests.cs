@@ -1,4 +1,5 @@
-﻿using System.Diagnostics;
+﻿using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Text.Json.Nodes;
 
 namespace AutoSpeech.Tests;
@@ -46,6 +47,8 @@ public sealed class HistoryExportTests : IDisposable
         var wav = History.Export(MarkedLine(), new short[4800], 120, cutShort: true, History.Load());
         Assert.NotNull(wav);
         Assert.StartsWith(HistoryDir, wav);
+        var wavBytes = File.ReadAllBytes(wav!);
+        Assert.Equal(48000u, BinaryPrimitives.ReadUInt32LittleEndian(wavBytes.AsSpan(24, 4)));
         var sidecar = (JsonObject)JsonNode.Parse(File.ReadAllText(Path.ChangeExtension(wav!, ".json")))!;
         Assert.Equal("Desk here, Hello there.", (string?)sidecar["text"]);
         Assert.DoesNotContain("[[", (string?)sidecar["text"]);

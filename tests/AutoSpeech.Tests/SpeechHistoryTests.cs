@@ -22,7 +22,7 @@ public sealed class SpeechHistoryTests
         File.WriteAllText(Path.Combine(env.Config, "history.toml"), SpeechHistory.ToToml(settings));
     }
 
-    /// <summary>A short silent clip: <paramref name="samples"/> at 24 kHz, 44 + 2 × samples bytes.</summary>
+    /// <summary>A short silent clip: <paramref name="samples"/> at 48 kHz, 44 + 2 × samples bytes.</summary>
     static string MakeWav(FeaturesTestEnv env, string name, int samples = 2400)
     {
         var path = Path.Combine(env.Root, "src", name + ".wav");
@@ -79,7 +79,7 @@ public sealed class SpeechHistoryTests
     {
         using var env = new FeaturesTestEnv();
         Isolate(env);
-        var src = MakeWav(env, "a", samples: 24000);
+        var src = MakeWav(env, "a", samples: Wav.SampleRate);
         var meta = Meta("Relay [[slnc 200]] says, the build is green.", 1_800_000_000.25);
         meta["origin_file"] = "/tmp/pending/2026-10-20-150900.674-desk.txt";
         meta["line_id"] = "req-1";

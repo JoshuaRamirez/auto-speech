@@ -158,4 +158,23 @@ public sealed class DefaultVoiceTests : IDisposable
             """;
         Assert.Equal("com.apple.siri.natural.Aaron", VoiceCheck.DefaultVoiceFrom(plist, "en"));
     }
+
+    [Fact]
+    public async Task Synth_requests_48khz_wave_from_say()
+    {
+        var argsFile = Path.Combine(_dir, "say-args.txt");
+        var script = Path.Combine(_dir, "say-capture");
+        File.WriteAllText(script,
+            "#!/bin/bash\n" +
+            $"printf '%s\\n' \"$@\" > '{argsFile}'\n" +
+            "exec /usr/bin/say \"$@\"\n");
+        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        Synth.SayPath = script;
+
+        var pcm = await Synth.RenderProbeAsync("Testing forty eight kilohertz.", null, CancellationToken.None);
+        Assert.NotEmpty(pcm);
+        var args = File.ReadAllLines(argsFile);
+        Assert.Contains("--file-format=WAVE", args);
+        Assert.Contains("--data-format=LEI16@48000", args);
+    }
 }
