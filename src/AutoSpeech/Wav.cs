@@ -6,7 +6,7 @@ namespace AutoSpeech;
 /// mono 16-bit at <see cref="SampleRate"/>; other rates are resampled (linear) on read.</summary>
 public static class Wav
 {
-    public const int SampleRate = 24000;
+    public const int SampleRate = 48000;
 
     public static short[] ReadMono(string path)
     {

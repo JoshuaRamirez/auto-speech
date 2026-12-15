@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Text.Json.Nodes;
 
 namespace AutoSpeech.Tests;
@@ -68,7 +69,9 @@ public sealed class DaemonTests : IClassFixture<DaemonHarness>
         Assert.Equal(2, (int)side["priority"]!);
         var wav = Path.Combine(d.HistoryDir, (string)side["wav"]!);
         Assert.True(File.Exists(wav), wav);
-        Assert.True(new FileInfo(wav).Length > 44, "WAV has audio after its header");
+        var wavBytes = File.ReadAllBytes(wav);
+        Assert.True(wavBytes.Length > 44, "WAV has audio after its header");
+        Assert.Equal(48000u, BinaryPrimitives.ReadUInt32LittleEndian(wavBytes.AsSpan(24, 4)));
     }
 
     [Fact]

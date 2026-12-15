@@ -9,6 +9,16 @@ The Chrome extension under `chrome-extension/` is versioned independently
 
 ## [Unreleased]
 
+### Changed
+- **Render, playback and history WAVs raised from 24 kHz to 48 kHz (2026-12-14).** `Wav.SampleRate`
+  is now `48000` (16-bit mono LPCM), so `Synth` passes `--data-format=LEI16@48000` to `say`,
+  `AudioOut` opens its Core Audio `AudioQueue` at 48 kHz, `SpeechHistory.ArchivePcm` writes 48 kHz
+  history WAVs, and `Doctor` runs its audio self-check at `Wav.SampleRate`. `say`'s native default
+  (when `--data-format` is omitted) is 22,050 Hz, whereas 48 kHz preserves the Siri neural voice's
+  full high-frequency bandwidth above 12 kHz and matches macOS's standard 48 kHz output path.
+  `Wav.ReadMono` still resamples older 24 kHz history entries and external WAVs on read, and
+  word timings, playback, missed lines and history export remain unchanged.
+
 ### Fixed
 - **Every clip is in the system default voice (2026-12-11).** At 16:59 one autoplay clip came out in
   compact Samantha, the old voice `say` falls back to, silently and with exit 0, when it cannot load the

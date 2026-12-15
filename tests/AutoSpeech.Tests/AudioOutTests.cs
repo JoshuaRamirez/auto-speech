@@ -77,6 +77,7 @@ public class AudioOutTests(ITestOutputHelper output)
         output.WriteLine(t.ToJsonString());
         Console.WriteLine("AUDIOOUT-TELEMETRY " + t.ToJsonString());
         Assert.True((bool)t["open"]!);
+        Assert.Equal(48000, (int)t["sample_rate"]!);
         Assert.Equal(0L, (long)t["underruns"]!);
     }
 }
